@@ -1,13 +1,15 @@
 /**
  * progress 的进展行 —— 编辑器上方的 widget（`ctx.ui.setWidget`）。
  *
- * 展示位置：输入框上方、对话流与编辑器之间；不是 transcript 消息。默认最多 3 行，
+ * 展示位置：输入框上方、对话流与编辑器之间；不是 transcript 消息。默认最多 5 行，
  * 条数由 settings 的 `pi-progress.maxLines` 决定；更早的用 `/progress` 看。
- * 效果（3 条）：
+ * 效果（5 条）：
  *
- *   20:14  Reading the failing test
- *   20:15  Patching the uploader
- *  ▌ 20:16  Running the auth tests
+ *   20:12  Reading the failing test
+ *   20:13  Patching the uploader
+ *   20:14  Bumping the fixture
+ *   20:15  Running the auth tests
+ *  ▌ 20:16  Checking the retry path
  *
  * 最新一条由 accent 竖块与紫色正文标出；历史行正文与时间都用 dim，和 footer 统计行同色。
  * 单行截断，不折叠。
@@ -17,7 +19,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Container, TruncatedText } from "@earendil-works/pi-tui";
 
 /** 默认显示条数；扩展用 settings 的 `maxLines` 覆盖。 */
-export const DEFAULT_MAX_PROGRESS_LINES = 3;
+export const DEFAULT_MAX_PROGRESS_LINES = 5;
 
 /** widget 只需要文本与写入时间。 */
 export interface ProgressWidgetItem {

@@ -2,7 +2,7 @@
  * Pi Progress Extension
  *
  * 长任务里让模型用一句话报告当前阶段，显示在输入框上方的 widget（`ctx.ui.setWidget`）。
- * widget 显示当前轮次最近 3 条；每次新的轮次（`agent_start`）开始时清空，所以它描述
+ * widget 显示当前轮次最近 5 条；每次新的轮次（`agent_start`）开始时清空，所以它描述
  * 的是本次轮次正在做什么，不是完整日志。轮次结束后仍保留最后一批，方便人回看。
  *
  * 每条进展同时以 custom entry 写进会话（`pi.appendEntry`），`/progress` 从会话读回
@@ -16,7 +16,7 @@
  *
  * settings.json 配置（改后 `/reload` 生效）：
  *   - `enabled`：功能总开关，默认 true；false 时工具、命令、事件全不注册。
- *   - `maxLines`：widget 显示条数，默认 3，取值 1-10；`/progress` 不受影响。
+ *   - `maxLines`：widget 显示条数，默认 5，取值 1-10；`/progress` 不受影响。
  */
 
 import { Type } from "typebox";
@@ -47,7 +47,7 @@ const MAX_LINES_LIMIT = 10;
 interface PiProgressSettings {
 	/** 功能总开关；默认打开。 */
 	enabled?: boolean;
-	/** widget 显示条数；默认 3，超出 1-10 时按边界处理。 */
+	/** widget 显示条数；默认 5，超出 1-10 时按边界处理。 */
 	maxLines?: number;
 }
 

@@ -168,12 +168,12 @@ test("enabled: false 时工具、命令、事件都不注册", async () => {
 });
 
 test("normalizeMaxLines 把非法值与越界值收进 1-10", () => {
-	assert.equal(normalizeMaxLines(undefined), 3);
-	assert.equal(normalizeMaxLines(0), 3);
-	assert.equal(normalizeMaxLines(-2), 3);
+	assert.equal(normalizeMaxLines(undefined), 5);
+	assert.equal(normalizeMaxLines(0), 5);
+	assert.equal(normalizeMaxLines(-2), 5);
 	assert.equal(normalizeMaxLines(4.7), 4);
 	assert.equal(normalizeMaxLines(99), 10);
-	assert.equal(normalizeMaxLines("5"), 3);
+	assert.equal(normalizeMaxLines("5"), 5);
 });
 
 test("progress 注册为模型可见工具，带索引行", async () => {
@@ -219,16 +219,16 @@ test("历史行用 dim，最新行正文用 accent", async () => {
 	assert.deepEqual(tokens, ["dim", "dim", "accent", "dim", "accent"]);
 });
 
-test("超过 3 条时 widget 只留最近 3 条", async () => {
+test("超过 5 条时 widget 只留最近 5 条", async () => {
 	const { tool, ctx, widgets, entries } = await setup();
-	for (let index = 1; index <= 5; index += 1) await report(tool, ctx, `stage ${index}`);
+	for (let index = 1; index <= 7; index += 1) await report(tool, ctx, `stage ${index}`);
 
 	const lines = renderWidget(widgets.at(-1)!);
-	assert.equal(lines.length, 3);
+	assert.equal(lines.length, 5);
 	assert.match(lines[0], /^ {3}\d{2}:\d{2}  stage 3$/);
-	assert.match(lines.at(-1)!, /^ ▌ \d{2}:\d{2}  stage 5$/);
-	// 全部 5 条都写进了会话，`/progress` 不会丢。
-	assert.equal(progressEntries(entries).length, 5);
+	assert.match(lines.at(-1)!, /^ ▌ \d{2}:\d{2}  stage 7$/);
+	// 全部 7 条都写进了会话，`/progress` 不会丢。
+	assert.equal(progressEntries(entries).length, 7);
 });
 
 test("maxLines 可以调低到 1 条", async () => {
@@ -241,14 +241,14 @@ test("maxLines 可以调低到 1 条", async () => {
 	assert.match(lines[0], /^ ▌ \d{2}:\d{2}  two$/);
 });
 
-test("maxLines 可以调高到 5 条", async () => {
-	const { tool, ctx, widgets } = await setup(true, false, { "pi-progress": { maxLines: 5 } });
-	for (let index = 1; index <= 6; index += 1) await report(tool, ctx, `stage ${index}`);
+test("maxLines 可以调高到 8 条", async () => {
+	const { tool, ctx, widgets } = await setup(true, false, { "pi-progress": { maxLines: 8 } });
+	for (let index = 1; index <= 9; index += 1) await report(tool, ctx, `stage ${index}`);
 
 	const lines = renderWidget(widgets.at(-1)!);
-	assert.equal(lines.length, 5);
+	assert.equal(lines.length, 8);
 	assert.match(lines[0], /^ {3}\d{2}:\d{2}  stage 2$/);
-	assert.match(lines.at(-1)!, /^ ▌ \d{2}:\d{2}  stage 6$/);
+	assert.match(lines.at(-1)!, /^ ▌ \d{2}:\d{2}  stage 9$/);
 });
 
 test("换行和多余空白压成一行", async () => {
