@@ -38,7 +38,10 @@ export const BG_INFO_ENTRY = "pi-bg-info";
 /** 卡片里单个任务所需的全部数据，由扩展算好再交进来。 */
 export interface BgInfoJob {
 	id: string;
-	/** `bash` / `codemode`；只用于展示。 */
+	/**
+	 * 来源标签：起过的 `bash_bg` / `codemode_bg`，转后台的 `bash (promoted)` / `codemode (promoted)`。
+	 * 只用于展示，`list` 行与完成消息头共用同一个函数。
+	 */
 	kind: string;
 	status: "running" | "done" | "failed" | "killed";
 	/** 状态行，例如 `running 2m18s` / `done exit 0 12.4s`。 */

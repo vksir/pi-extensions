@@ -24,6 +24,7 @@ ADR-0006 否决的是「给内置 `bash` 加 `background` 参数」，理由有�
 ## 后果
 
 - **重建同源风险**：我们读的是 `settings.shellPath` / `settings.shellCommandPrefix`，与 pi core 构造 bash 时同源。pi 以后给 bash 的构造加新东西（新设置、新 spawn hook）时，重建版本会悄悄落后，而覆盖之后落后的那一份就是真正的 `bash`。防线是 `tests/pi-bg.test.ts` 的金样断言：参数与 `outputSchema` 的字段名一变，测试立刻炸。运行期不做自检——它只能比出字段名差异，防不住真正的构造漂移，却会引入一个「功能静默消失」的状态。
-- **TUI**：晋升那一行不复用内置渲染器（它会继续转计时器、显示「执行中」），改用晋升瞬间的 partial 结果 + 一行 `→ bg_job <id> in background`；partial 只留在内存里（上限 16 条），不进 transcript，避免同一份输出在会话里存两遍。
+- **TUI**：晋升那一行不复用内置渲染器（它会继续转计时器、显示「执行中」），改用晋升瞬间的 partial 结果 + 一行 `→ bg_job <id> promoted`；用 `promoted` 而不是 `in background`，是为了跟 `*_bg` 的启动行（`bg_job <id> started in background`）区分开；partial 只留在内存里（上限 16 条），不进 transcript，避免同一份输出在会话里存两遍。
+- **来源标签**：`bash_bg` / `codemode_bg` 是起过的，`bash (promoted)` / `codemode (promoted)` 是转后台的。所有展示任务的地方（`bg_job list` 行、`bg_job show` 头行、完成消息头行、`/bg` 卡片、TUI 里 `bg_job list` 的行）都走同一个 `originLabel()`——两类任务的 kind 相同，只有这个标签能让人和模型分清它们。
 - **文案**：晋升后模型看到的是「哪个工具、还没结束、变成了哪个 job」。第一句必须是这个结论，否则模型会把「转后台」误读成「命令完成了」。
 - **退场条件**：pi 若提供单工具 abort、或允许工具结果提前 resolve（例如 `ToolDefinition` 上加一个 abandon 预算），删掉覆盖版改用它。ADR-0006 的委托路径与 `bash_bg` / `codemode_bg` 不受这条退场影响。

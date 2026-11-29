@@ -31,9 +31,13 @@ export interface BgJob {
 	fullOutputPath?: string;
 }
 
-/** 任务在文本里的来源名：`bash_bg` / `codemode_bg` / `bash` / `codemode`。 */
-export function originLabel(job: BgJob): string {
-	return job.origin === "start" ? `${job.kind}_bg` : job.kind;
+/**
+ * 任务在文本里的来源名：起过的写 `bash_bg` / `codemode_bg`，转后台的写 `bash (promoted)` /
+ * `codemode (promoted)`。两种任务的 kind 相同，只有这个标签能让人和模型分清它们。
+ * 只认 kind 与 origin，所以快照（`BgJobSnapshot` / `BgInfoJob`）也能直接用。
+ */
+export function originLabel(job: Pick<BgJob, "kind" | "origin">): string {
+	return job.origin === "start" ? `${job.kind}_bg` : `${job.kind} (promoted)`;
 }
 
 /** 同时在跑的任务上限；超出直接拒绝启动 */

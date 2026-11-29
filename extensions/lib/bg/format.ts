@@ -92,9 +92,9 @@ export function splitDelivery(content: string): { head: string; body: string } {
 	return { head: content.slice(0, index), body: content.slice(index + 2) };
 }
 
-/** 表格型的一行：`bg_job <id> — bash · running · 3.2s · npm test`。 */
+/** 表格型的一行：`bg_job <id> — bash_bg · running · 3.2s · npm test`。来源用来源标签，不用 kind。 */
 export function listRow(job: BgJob): string {
-	return piBgPrompt.results.listRow(jobRef(job), job.kind, statusText(job), job.label);
+	return piBgPrompt.results.listRow(jobRef(job), originLabel(job), statusText(job), job.label);
 }
 
 /** `bg_job list` 与 `/bg` 共用的行序：在跑在前（启动序），已完成在后（新到旧）。 */
@@ -121,7 +121,7 @@ export function listText(jobs: readonly BgJob[]): string {
 export function bgInfoJobs(jobs: readonly BgJob[]): BgInfoJob[] {
 	return orderedJobs(jobs).map((job) => ({
 		id: job.id,
-		kind: job.kind,
+		kind: originLabel(job),
 		status: job.status,
 		statusText: tuiStatusText(job),
 		input: jobInput(job),

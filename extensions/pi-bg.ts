@@ -616,7 +616,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					const head = theme.fg("muted", `${details.jobs!.length} background job(s):`);
 					const rows = shown.map(
 						(job) =>
-							`${theme.fg("accent", `bg_job ${job.id}`)} ${theme.fg("muted", job.kind)} ${theme.fg("dim", job.text)} ${theme.fg("muted", truncate(job.label, 40))}`,
+							`${theme.fg("accent", `bg_job ${job.id}`)} ${theme.fg("muted", originLabel(job))} ${theme.fg("dim", job.text)} ${theme.fg("muted", truncate(job.label, 40))}`,
 					);
 					const more =
 						details.jobs!.length > shown.length
@@ -905,9 +905,13 @@ function snapshot(job: BgJob): BgJobSnapshot {
 	return { id: job.id, kind: job.kind, origin: job.origin, label: job.label, status: job.status, text: statusText(job) };
 }
 
-/** 晋升那一行的末行标记，TUI 专用文案。 */
+/**
+ * 晋升那一行的末行标记，TUI 专用文案。
+ * 用 `promoted` 而不是 `in background`：后者跟 `*_bg` 的启动行（`started in background`）长得一模一样，
+ * 分不出是刚起还是被接走的。不写耗时：上一行的渲染已经带了时间，再标一遍是废话。
+ */
 function promotedMarker(theme: Theme, id: string): string {
-	return `${theme.fg("muted", "→ ")}${theme.fg("accent", `bg_job ${id}`)}${theme.fg("muted", " in background")}`;
+	return `${theme.fg("muted", "→ ")}${theme.fg("accent", `bg_job ${id}`)}${theme.fg("muted", " promoted")}`;
 }
 
 /** bash_bg / codemode_bg 共用的结果渲染：只显示 id，正文在完成消息里。 */

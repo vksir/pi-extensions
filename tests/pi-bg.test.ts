@@ -169,9 +169,28 @@ test("列表：英文表头 + 在跑在前，已完成新到旧", () => {
 	const lines = listText(jobs).split("\n");
 	assert.equal(lines[0], "bg_job list: 1 running, 2 finished.");
 	assert.equal(lines[1], "");
-	assert.match(lines[2]!, /^bg_job run — bash · running · /);
-	assert.match(lines[3]!, /^bg_job new — bash · done/);
-	assert.match(lines[4]!, /^bg_job old — bash · done/);
+	assert.match(lines[2]!, /^bg_job run — bash_bg · running · /);
+	assert.match(lines[3]!, /^bg_job new — bash_bg · done/);
+	assert.match(lines[4]!, /^bg_job old — bash_bg · done/);
+});
+
+test("起过与升过的任务四处同用 originLabel：list、show、完成消息、/bg 卡片都分得开", () => {
+	const jobs = [
+		job({ id: "started", origin: "start", status: "done", durationMs: 1_000 }),
+		job({ id: "promoted", origin: "promote", status: "done", durationMs: 2_000 }),
+	];
+	const lines = listText(jobs).split("\n");
+	// 已完成新到旧：promoted 后结束，排在前
+	assert.match(lines[2]!, /^bg_job promoted — bash \(promoted\) · done/);
+	assert.match(lines[3]!, /^bg_job started — bash_bg · done/);
+	assert.deepEqual(
+		bgInfoJobs(jobs).map((row) => row.kind),
+		["bash (promoted)", "bash_bg"],
+	);
+	assert.match(
+		deliveryContent(job({ id: "promoted", origin: "promote", status: "done" })),
+		/^\[bg_job promoted\] bash \(promoted\) · npm test — done/,
+	);
 });
 
 test("/bg 卡片：任务快照带完整命令，状态行用空格分隔", () => {
@@ -612,7 +631,7 @@ test("前台 bash 到点晋升：立刻返回、入任务表、结束时照常�
 
 	// 已经在任务表里，且带上了入参
 	const shown = await tools.get("bg_job").execute("call-2", { action: "show", id }, undefined);
-	assert.match(shown.content[0].text, new RegExp(`^bg_job ${id} — bash · running · `));
+	assert.match(shown.content[0].text, new RegExp(`^bg_job ${id} — bash \\(promoted\\) · running · `));
 	assert.match(shown.content[0].text, /command: npm test/);
 	assert.match(shown.content[0].text, /output so far:\npartial output/);
 
@@ -622,7 +641,7 @@ test("前台 bash 到点晋升：立刻返回、入任务表、结束时照常�
 
 	bash.finish("all good");
 	await until(() => sent.length === 1);
-	assert.match(sent[0]!.message.content, new RegExp(`^\\[bg_job ${id}\\] bash · npm test — done · exit 0 · `));
+	assert.match(sent[0]!.message.content, new RegExp(`^\\[bg_job ${id}\\] bash \\(promoted\\) · npm test — done · exit 0 · `));
 	assert.match(sent[0]!.message.content, /all good$/);
 });
 
@@ -680,13 +699,13 @@ test("前台 codemode 到点晋升：活动信号来自嵌套调用快照", asyn
 	assert.match(result.content[0].text, /1 call so far, current: bash \(/);
 
 	const shown = await tools.get("bg_job").execute("call-2", { action: "show", id }, undefined);
-	assert.match(shown.content[0].text, new RegExp(`^bg_job ${id} — codemode · running · `));
+	assert.match(shown.content[0].text, new RegExp(`^bg_job ${id} — codemode \\(promoted\\) · running · `));
 	assert.match(shown.content[0].text, /script: return 42/);
 	assert.match(shown.content[0].text, /\(no output yet\)/);
 
 	settle({ content: [{ type: "text", text: "Script completed\n42" }], details: { calls: [] } });
 	await until(() => sent.length === 1);
-	assert.match(sent[0]!.message.content, new RegExp(`^\\[bg_job ${id}\\] codemode · return 42 — done · `));
+	assert.match(sent[0]!.message.content, new RegExp(`^\\[bg_job ${id}\\] codemode \\(promoted\\) · return 42 — done · `));
 });
 
 test("晋升不受并发上限限制", async () => {

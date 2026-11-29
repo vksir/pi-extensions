@@ -111,9 +111,9 @@ export const piBgPrompt = {
 		/** 每次调用。`list` 没有任务。 */
 		listEmpty: () => "bg_job list: no jobs.",
 
-		/** 每次调用。`list` / `/bg` 共用的一行；表格型文本，允许 `·` 与 `—`。 */
-		listRow: (ref: string, kind: string, status: string, label: string) =>
-			`${ref} — ${kind} · ${status} · ${label}`,
+		/** 每次调用。`list` / `/bg` 共用的一行；表格型文本，允许 `·` 与 `—`。参数 origin 是来源标签，不是 kind。 */
+		listRow: (ref: string, origin: string, status: string, label: string) =>
+			`${ref} — ${origin} · ${status} · ${label}`,
 
 		/** 每次调用。`show` 的头行：不带标签，输入行紧随其后。 */
 		showHead: (id: string, origin: string, status: string) => `bg_job ${id} — ${origin} · ${status}`,
