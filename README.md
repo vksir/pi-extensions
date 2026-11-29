@@ -321,13 +321,13 @@ pi-notify 仅在交互 TUI 模式发通知，RPC/JSON/print 等非交互模式�
 | `lib/auto-name.ts` | 自动标签名：标题清洗与最多三次尝试的重试循环 |
 | `lib/hc.ts` | herdr-core 的 JSON-RPC 客户端（命名管道、一行一条） |
 | `lib/agent-protocol.ts` | agent 消息信封（XML 拼装/解析）与名称校验（纯函数） |
-| `lib/tui/` | 全部 TUI 渲染：消息卡片、`agent_job` / `progress` 工具行、`progress` 进展 widget 与 `/progress` 卡片、`/agent list` 树卡片、备注行；规范见 `docs/tui.md` |
+| `lib/tui/` | 全部 TUI 渲染：消息卡片、`agent_job` / `progress` 工具行、`progress` 进展 widget 与 `/progress` 卡片、`/agent list` 树卡片、`/bg` 任务卡片、备注行；规范见 `docs/tui.md` |
 | `lib/subagents.ts` | pi-subagents 注册表的子 agent 存活探测 |
 | `lib/activity.ts` | 进程级忙探测登记表：pi-bg / pi-cron 各自登记，pi-herdr-agent 汇总 |
 | `lib/cron/schedule.ts` | cron 表达式解析、下次触发、间隔换算（纯函数） |
 | `lib/cron/presentation.ts` | 排期的人类可读化与触发 prompt 包装 |
 | `lib/bg/jobs.ts` | 后台任务表：上限、淘汰、id 分配（纯函数） |
-| `lib/bg/format.ts` | 后台任务的格式片段（耗时、状态行）与 TUI 专用文本 |
+| `lib/bg/format.ts` | 后台任务的格式片段（耗时、状态行）与 `/bg` 卡片的数据整形 |
 | `extensions/prompt/` | 全部模型可见文案，按扩展一文件；规则见 `extensions/prompt/README.md` |
 | `lib/balance/providers.ts` | Provider 凭据、请求与响应归一化 |
 | `lib/balance/render.ts` | `/balance` 结果排版 |

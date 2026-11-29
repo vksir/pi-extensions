@@ -5,7 +5,7 @@
  *   bash_bg {command, timeout?}                    bash 的后台版本
  *   codemode_bg {code}                             codemode 的后台版本
  *   bg_job {action: list | show | kill, id?}           查看 / 终止
- *   /bg [kill <id>]                                人工入口，0 常驻
+ *   /bg [all | show <id> | kill <id>]               人工入口，0 常驻
  *
  * 任务 id 在一切文本里都写成 `bg_job <id>`（`jobRef`）：裸 8 位十六进制 id 与子 Agent 的
  * id 同形，模型会误调 `get_subagent_result`。模型可见文案统一在 `extensions/prompt/pi-bg.ts`。
@@ -71,7 +71,7 @@ import {
 	summarizeLabel,
 } from "./lib/bg/jobs.ts";
 import {
-	bgCommandLines,
+	bgInfoJobs,
 	budgetText,
 	deliveryContent,
 	elapsedText,
@@ -82,12 +82,13 @@ import {
 	startText,
 	statusText,
 } from "./lib/bg/format.ts";
-import { renderLineBox, type EntryLine } from "./lib/render.ts";
+import { BG_INFO_ENTRY, bgInfoEntryRenderer, type BgInfoEntry } from "./lib/tui/bg-info.ts";
+import { type EntryLine } from "./lib/render.ts";
 import { readExtensionSettings } from "./lib/settings.ts";
 import { truncate } from "./lib/text.ts";
 
 const CUSTOM_TYPE = "pi-bg";
-const INFO_TYPE = "pi-bg-info";
+const INFO_TYPE = BG_INFO_ENTRY;
 const SETTINGS_KEY = "pi-bg";
 /** 不配置时前台工具的等待预算：3 分钟。 */
 const DEFAULT_PROMOTE_SECONDS = 180;
@@ -132,10 +133,6 @@ interface BgToolDetails {
 	action: "list" | "show" | "kill";
 	error?: string;
 	jobs?: BgJobSnapshot[];
-}
-
-interface BgInfoEntry {
-	lines: EntryLine[];
 }
 
 /** 测试缝：让单测替换内置 bash 的构造，不真的起进程。 */
@@ -736,18 +733,17 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 
 	// ─── /bg 命令（人工入口） ───
 
-	const info = (lines: EntryLine[]): void => pi.appendEntry<BgInfoEntry>(INFO_TYPE, { lines });
+	const info = (data: BgInfoEntry): void => pi.appendEntry<BgInfoEntry>(INFO_TYPE, data);
+	const notice = (lines: EntryLine[]): void => info({ lines });
 
-	pi.registerEntryRenderer<BgInfoEntry>(INFO_TYPE, (entry, _options, theme) =>
-		renderLineBox(theme, entry.data?.lines ?? []),
-	);
+	pi.registerEntryRenderer<BgInfoEntry>(INFO_TYPE, bgInfoEntryRenderer);
 
 	pi.registerCommand("bg", {
-		description: "后台任务：/bg | /bg show <id> | /bg kill <id>",
+		description: "Background jobs: /bg | /bg all | /bg show <id> | /bg kill <id>",
 		getArgumentCompletions: (prefix) => {
 			if (prefix.trim().includes(" ")) return null;
 			const typed = prefix.trim();
-			const options = ["kill", "show", ...runningJobs(jobs).map((job) => job.id)];
+			const options = ["all", "kill", "show", ...runningJobs(jobs).map((job) => job.id)];
 			const items = options.filter((option) => option.startsWith(typed)).map((option) => ({ value: option, label: option }));
 			return items.length > 0 ? items : null;
 		},
@@ -755,31 +751,27 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			const args = rawArgs.trim();
 
 			if (!args) {
-				const status = budgetMs > 0 ? `转后台：${budgetLabel(budgetMs)}` : "转后台：关闭";
-				info([
-					{ text: status, tone: "muted" },
-					{ text: "", tone: "dim" },
-					...bgCommandLines(jobs).map(
-						(text, index) => ({ text, tone: index < 2 ? "text" : "dim" }) as EntryLine,
-					),
-					{ text: "", tone: "dim" },
-					{ text: "查看：/bg show <id>　终止：/bg kill <id>", tone: "dim" },
-				]);
+				info({ jobs: bgInfoJobs(jobs) });
+				return;
+			}
+
+			if (args === "all") {
+				info({ jobs: bgInfoJobs(jobs), all: true });
 				return;
 			}
 
 			if (args === "show" || args.startsWith("show ")) {
 				const target = args.slice(4).trim();
 				if (!target) {
-					info([{ text: "✗ 需要任务 id：/bg show <id>", tone: "error" }]);
+					notice([{ text: "✗ missing job id. usage: /bg show <id>", tone: "error" }]);
 					return;
 				}
 				const job = findJob(jobs, target);
 				if (!job) {
-					info([{ text: `✗ 没有 id 为 ${target} 的任务，用 /bg 查看`, tone: "error" }]);
+					notice([{ text: `✗ no background job with id ${target}.`, tone: "error" }]);
 					return;
 				}
-				info(showText(job).split("\n").map((text) => ({ text, tone: "text" }) as EntryLine));
+				notice(showText(job).split("\n").map((text) => ({ text, tone: "text" }) as EntryLine));
 				return;
 			}
 
@@ -787,40 +779,43 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				const target = args.slice(4).trim();
 				const running = runningJobs(jobs);
 				if (running.length === 0) {
-					info([{ text: "没有在跑的后台任务。", tone: "muted" }]);
+					notice([{ text: "no background jobs running.", tone: "muted" }]);
 					return;
 				}
 
 				if (!target) {
 					if (ctx.mode !== "tui") {
-						info([{ text: "✗ 非交互模式需要显式指定 id：/bg kill <id>", tone: "error" }]);
+						notice([{ text: "✗ non-interactive mode needs an explicit id. usage: /bg kill <id>", tone: "error" }]);
 						return;
 					}
 					const labels = running.map((job) => `${job.id} · ${job.kind} · ${truncate(job.label, 40)}`);
-					const chosen = await ctx.ui.select("终止哪个后台任务？", labels);
+					const chosen = await ctx.ui.select("Kill which background job?", labels);
 					if (!chosen) return;
 					const picked = running[labels.indexOf(chosen)];
 					if (!picked) return;
 					kill(picked, "killed");
-					info([{ text: `✓ 已终止后台任务 ${picked.id}`, tone: "success" }]);
+					notice([{ text: `✓ bg_job ${picked.id} killed.`, tone: "success" }]);
 					return;
 				}
 
 				const job = findJob(jobs, target);
 				if (!job) {
-					info([{ text: `✗ 没有 id 为 ${target} 的任务，用 /bg 查看`, tone: "error" }]);
+					notice([{ text: `✗ no background job with id ${target}.`, tone: "error" }]);
 					return;
 				}
 				if (job.status !== "running") {
-					info([{ text: `后台任务 ${job.id} 已经结束（${statusText(job)}）`, tone: "warning" }]);
+					notice([{ text: `bg_job ${job.id} already finished (${statusText(job)}).`, tone: "warning" }]);
 					return;
 				}
 				kill(job, "killed");
-				info([{ text: `✓ 已终止后台任务 ${job.id}`, tone: "success" }]);
+				notice([{ text: `✓ bg_job ${job.id} killed.`, tone: "success" }]);
 				return;
 			}
 
-			info([{ text: `✗ 无法识别的参数「${args}」`, tone: "error" }, { text: "用法：/bg | /bg show <id> | /bg kill <id>", tone: "dim" }]);
+			notice([
+				{ text: `✗ unknown argument "${args}".`, tone: "error" },
+				{ text: "usage: /bg | /bg all | /bg show <id> | /bg kill <id>", tone: "dim" },
+			]);
 		},
 	});
 
@@ -907,14 +902,6 @@ function snapshot(job: BgJob): BgJobSnapshot {
 /** 晋升那一行的末行标记，TUI 专用文案。 */
 function promotedMarker(theme: Theme, id: string): string {
 	return `${theme.fg("muted", "→ ")}${theme.fg("accent", `bg_job ${id}`)}${theme.fg("muted", " in background")}`;
-}
-
-/** `/bg` 表头里的预算，人类可读的中文。 */
-function budgetLabel(ms: number): string {
-	const seconds = Math.round(ms / 1000);
-	if (seconds < 60) return `${seconds} 秒`;
-	const minutes = seconds / 60;
-	return Number.isInteger(minutes) ? `${minutes} 分钟` : `${seconds} 秒`;
 }
 
 /** bash_bg / codemode_bg 共用的结果渲染：只显示 id，正文在完成消息里。 */

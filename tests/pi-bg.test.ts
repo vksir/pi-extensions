@@ -13,7 +13,7 @@ import {
 	summarizeLabel,
 } from "../extensions/lib/bg/jobs.ts";
 import {
-	bgCommandLines,
+	bgInfoJobs,
 	deliveryContent,
 	elapsedText,
 	listText,
@@ -21,6 +21,7 @@ import {
 	splitDelivery,
 	startText,
 	statusText,
+	tuiStatusText,
 } from "../extensions/lib/bg/format.ts";
 
 function job(overrides: Partial<BgJob> = {}): BgJob {
@@ -171,18 +172,53 @@ test("列表：英文表头 + 在跑在前，已完成新到旧", () => {
 	assert.match(lines[2]!, /^bg_job run — bash · running · /);
 	assert.match(lines[3]!, /^bg_job new — bash · done/);
 	assert.match(lines[4]!, /^bg_job old — bash · done/);
+});
 
-	// /bg 的列表是给人看的：中文表头，行共用
-	const zh = bgCommandLines(jobs);
-	assert.equal(zh[0], "共 1 个在跑 / 2 条已完成");
-	assert.equal(zh[2], lines[2]);
-	assert.deepEqual(bgCommandLines([]), ["没有后台任务。"]);
+test("/bg 卡片：任务快照带完整命令，状态行用空格分隔", () => {
+	const jobs = [
+		job({ id: "old", status: "done", durationMs: 1_000, input: { command: "npm test" } }),
+		job({ id: "run", startedAt: Date.now() - 1_000, input: { command: "npm run\n  build --watch" } }),
+	];
+	const rows = bgInfoJobs(jobs);
+	assert.deepEqual(
+		rows.map((row) => row.id),
+		["run", "old"],
+	);
+	assert.match(rows[0]!.statusText, /^running /);
+	assert.equal(rows[0]!.input, "npm run\n  build --watch");
+	assert.equal(rows[1]!.statusText, "done 1.0s");
+	assert.equal(rows[1]!.input, "npm test");
+	assert.deepEqual(bgInfoJobs([]), []);
+});
+
+test("tuiStatusText 与 statusText 共用片段，只换分隔符", () => {
+	const done = job({ id: "d", status: "done", exitCode: 0, durationMs: 12_400 });
+	assert.equal(statusText(done), "done · exit 0 · 12s");
+	assert.equal(tuiStatusText(done), "done exit 0 12s");
+});
+
+test("/bg 卡片：在跑全显，已完成只取最新 5 条", () => {
+	const finished = Array.from({ length: 7 }, (_, index) =>
+		job({ id: `f${index}`, status: "done", durationMs: 1_000 + index * 1_000 }),
+	);
+	const rows = bgInfoJobs([...finished, job({ id: "run" })]);
+	const { visible, hidden } = visibleJobs(rows);
+	// rows 是「在跑在前，已完成新到旧」：f6 最新，f0 最旧
+	assert.deepEqual(
+		visible.map((row) => row.id),
+		["run", "f6", "f5", "f4", "f3", "f2"],
+	);
+	assert.equal(hidden, 2);
+	assert.deepEqual(visibleJobs([]), { visible: [], hidden: 0 });
+	// `/bg all` 不截断
+	assert.deepEqual(visibleJobs(rows, true), { visible: rows, hidden: 0 });
 });
 
 // ─── 扩展接线：注册、委托、回传、终止 ───
 
 import { hasBusyActivity } from "../extensions/lib/activity.ts";
 import { captureCodemodeTool, registerPiBg } from "../extensions/pi-bg.ts";
+import { visibleJobs } from "../extensions/lib/tui/bg-info.ts";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 interface FakePi {
@@ -471,11 +507,19 @@ test("并发上限 64：超出直接拒绝", async () => {
 test("/bg 列出任务，/bg kill <id> 终止", async () => {
 	const { commands, entries } = setup();
 	await commands.get("bg").handler("", { mode: "tui" });
-	assert.match(entries[0]!.data.lines[0].text, /转后台：关闭/);
-	assert.equal(entries[0]!.data.lines[2].text, "没有后台任务。");
+	assert.deepEqual(entries[0]!.data.jobs, []);
+	assert.equal(entries[0]!.data.all, undefined);
+
+	await commands.get("bg").handler("all", { mode: "tui" });
+	assert.deepEqual(entries[1]!.data.jobs, []);
+	assert.equal(entries[1]!.data.all, true);
 
 	await commands.get("bg").handler("kill", { mode: "rpc" });
-	assert.match(entries[1]!.data.lines[0].text, /没有在跑的后台任务/);
+	assert.match(entries[2]!.data.lines[0].text, /no background jobs running/);
+	assert.doesNotMatch(entries[2]!.data.lines[0].text, /[\u4e00-\u9fff]/);
+
+	await commands.get("bg").handler("bogus", { mode: "rpc" });
+	assert.match(entries[3]!.data.lines[1].text, /usage: \/bg \| \/bg all \|/);
 });
 
 test("session_shutdown 中止在跑任务且不再回传", async () => {

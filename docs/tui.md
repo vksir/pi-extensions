@@ -16,6 +16,7 @@
 | `lib/tui/progress-widget.ts` | `progress` 的进展行（`ctx.ui.setWidget`，编辑器上方） |
 | `lib/tui/progress-history.ts` | `/progress` 的结果卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/agent-tree.ts` | `/agent list` 的树卡片（`pi.appendEntry` + `registerEntryRenderer`） |
+| `lib/tui/bg-info.ts` | `/bg` 的后台任务卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/note.ts` | transcript 里的单行备注（entry 渲染器） |
 
 扩展文件（`extensions/pi-*.ts`）只做三件事：**注册渲染器、收集数据、把数据交给 tui 模块**。扩展文件里不应该出现 `new Box(`、`new Text(`、`truncateToWidth(`、`visibleWidth(`；出现了就说明该搬进 `lib/tui/`。

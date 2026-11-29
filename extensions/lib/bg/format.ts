@@ -6,6 +6,7 @@
  */
 
 import { ERROR_PREFIX, piBgPrompt } from "../../prompt/pi-bg.ts";
+import type { BgInfoJob } from "../tui/bg-info.ts";
 import { type BgJob, type BgStatus, originLabel } from "./jobs.ts";
 
 /** 完成消息的空输出占位，对齐内置 bash 的 `(no output)`。 */
@@ -39,13 +40,23 @@ export function jobRef(job: BgJob): string {
 	return `bg_job ${job.id}`;
 }
 
-/** `running · 3.2s` / `done · exit 0 · 12.4s` / `failed · exit 1 · 12.4s` / `killed · 3.2s`。 */
-export function statusText(job: BgJob): string {
+/** 状态行拆出的原始片段：状态词、退出码（若有）、耗时（若有）。 */
+function statusParts(job: BgJob): string[] {
 	const parts: string[] = [statusLabel(job.status)];
 	if (job.status !== "running" && job.exitCode !== undefined) parts.push(`exit ${job.exitCode}`);
 	if (job.status === "running") parts.push(elapsedText(Date.now() - job.startedAt));
 	else if (job.durationMs !== undefined) parts.push(elapsedText(job.durationMs));
-	return parts.join(" · ");
+	return parts;
+}
+
+/** `running · 3.2s` / `done · exit 0 · 12.4s` / `failed · exit 1 · 12.4s` / `killed · 3.2s`。 */
+export function statusText(job: BgJob): string {
+	return statusParts(job).join(" · ");
+}
+
+/** `/bg` 卡片的状态行：同一组片段，分隔换成空格，`running 3.2s` / `done exit 0 12.4s`。 */
+export function tuiStatusText(job: BgJob): string {
+	return statusParts(job).join(" ");
 }
 
 /** 错误结果正文：`Error: ` + 小写子句。 */
@@ -101,12 +112,24 @@ export function listText(jobs: readonly BgJob[]): string {
 	return [piBgPrompt.results.listSummary(running, finished), "", ...orderedJobs(jobs).map(listRow)].join("\n");
 }
 
-// ─── TUI 专用（人类可读，中文） ───
+// ─── TUI 专用（人类可读，英文） ───
 
-/** `/bg` 命令的列表正文：中文表头 + 与工具共用的行。 */
-export function bgCommandLines(jobs: readonly BgJob[]): string[] {
-	if (jobs.length === 0) return ["没有后台任务。"];
-	const running = jobs.filter((job) => job.status === "running").length;
-	const finished = jobs.length - running;
-	return [`共 ${running} 个在跑 / ${finished} 条已完成`, "", ...orderedJobs(jobs).map(listRow)];
+/**
+ * `/bg` 卡片里的任务：完整命令 / 脚本取工具入参原文，缺入参时退回单行 label。
+ * 列表行序与 `bg_job list` 一致。
+ */
+export function bgInfoJobs(jobs: readonly BgJob[]): BgInfoJob[] {
+	return orderedJobs(jobs).map((job) => ({
+		id: job.id,
+		kind: job.kind,
+		status: job.status,
+		statusText: tuiStatusText(job),
+		input: jobInput(job),
+	}));
+}
+
+/** bash 取 `command`，codemode 取 `code`；两者都缺时退回 label。 */
+function jobInput(job: BgJob): string {
+	const input = job.kind === "bash" ? job.input?.command : job.input?.code;
+	return typeof input === "string" ? input : job.label;
 }
