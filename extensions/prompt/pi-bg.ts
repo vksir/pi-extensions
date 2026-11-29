@@ -63,9 +63,9 @@ export const piBgPrompt = {
 				const nouns = bash && codemode ? "commands or scripts" : bash ? "commands" : "scripts";
 				return `Use ${tools} for ${nouns} that may take over ${threshold}.`;
 			},
-			// 常驻·系统提示词：结束即回传，禁止 sleep / poll / wait 干等；晋升出来的任务同样是 bg_job。
+			// 常驻·系统提示词：禁止对 bg_job 干等（含晋升出来的任务）；输出自动回传，没别的活就结束回合。
 			bgJobWait:
-				"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
+				"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 		},
 	},
 
@@ -75,13 +75,13 @@ export const piBgPrompt = {
 		/** 每次调用。`bash_bg` / `codemode_bg` 启动成功。 */
 		started: (id: string) => `bg_job ${id} started in background.`,
 
-		/** 每次调用。前台 bash 到点转后台。 */
+		/** 每次调用。前台 bash 到点转后台；末句补回传事实（晋升路径没有描述可挂，守则在远处接不上）。 */
 		promotedBash: (id: string, ran: string, activity: string) =>
-			`bash promoted to bg_job ${id} after ${ran}. Still running, ${activity}.`,
+			`bash promoted to bg_job ${id} after ${ran}. Still running, ${activity}. Its output arrives as a message when it finishes.`,
 
-		/** 每次调用。前台 codemode 到点转后台。 */
+		/** 每次调用。前台 codemode 到点转后台；末句补回传事实，与 promotedBash 对称。 */
 		promotedCodemode: (id: string, ran: string, activity: string) =>
-			`codemode promoted to bg_job ${id} after ${ran}. Still running, ${activity}.`,
+			`codemode promoted to bg_job ${id} after ${ran}. Still running, ${activity}. Its output arrives as a message when it finishes.`,
 
 		/** 每次调用。晋升时的活动信号：距最后一次输出多久。 */
 		activityLastOutput: (ago: string) => `last output ${ago} ago`,

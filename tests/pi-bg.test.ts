@@ -136,11 +136,11 @@ test("启动返回只有一行：id + started in background", () => {
 test("晋升返回先说 bash，再说转成哪个 job", () => {
 	assert.equal(
 		promoteText(job({ origin: "promote" }), "5m00s", "last output 1m42s ago"),
-		"bash promoted to bg_job b3f1a2c4 after 5m00s. Still running, last output 1m42s ago.",
+		"bash promoted to bg_job b3f1a2c4 after 5m00s. Still running, last output 1m42s ago. Its output arrives as a message when it finishes.",
 	);
 	assert.equal(
 		promoteText(job({ kind: "codemode", origin: "promote" }), "5m00s", "7 calls so far, current: bash (2m18s)"),
-		"codemode promoted to bg_job b3f1a2c4 after 5m00s. Still running, 7 calls so far, current: bash (2m18s).",
+		"codemode promoted to bg_job b3f1a2c4 after 5m00s. Still running, 7 calls so far, current: bash (2m18s). Its output arrives as a message when it finishes.",
 	);
 });
 
@@ -769,7 +769,7 @@ test("守则不分工具，全挂在 bg_job 上；长命令的名字与阈值都
 	const both = setup({ promoteAfterSeconds: 90 });
 	assert.deepEqual(both.tools.get("bg_job").promptGuidelines, [
 		"Use bash_bg or codemode_bg for commands or scripts that may take over 90 seconds.",
-		"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
+		"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 	assert.equal(both.tools.get("bash_bg").promptGuidelines, undefined);
 	assert.equal(both.tools.get("codemode_bg").promptGuidelines, undefined);
@@ -778,20 +778,20 @@ test("守则不分工具，全挂在 bg_job 上；长命令的名字与阈值都
 	const off = setup({ promoteAfterSeconds: 0 });
 	assert.deepEqual(off.tools.get("bg_job").promptGuidelines, [
 		"Use bash_bg or codemode_bg for commands or scripts that may take over 3 minutes.",
-		"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
+		"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 
 	// 只有一个后端时不点名模型看不见的工具
 	const bashOnly = setup({ active: ["bash"] });
 	assert.deepEqual(bashOnly.tools.get("bg_job").promptGuidelines, [
 		"Use bash_bg for commands that may take over 3 minutes.",
-		"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
+		"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 
 	const codemodeOnly = setup({ active: ["codemode"] });
 	assert.deepEqual(codemodeOnly.tools.get("bg_job").promptGuidelines, [
 		"Use codemode_bg for scripts that may take over 3 minutes.",
-		"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
+		"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 });
 
