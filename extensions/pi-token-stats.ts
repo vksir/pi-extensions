@@ -21,6 +21,9 @@
  * 数据库在 `~/.pi/agent/pi-token-stats/token-stats.db`；读写都交给 lib/token-stats-worker.ts
  * 的 worker 线程，主线程只收发消息，不碰 SQLite。旧 JSON 的静默迁移是临时代码，
  * 见 lib/token-stats-legacy.ts，下个版本删除。entry 渲染在 lib/render.ts。
+ *
+ * worker 是 `unref()` 的（不能把 `pi -p` 跑完后的进程挂住），所以退出前必须在
+ * `session_shutdown` 里 `close()` 它，等已投递的 turn 落库。
  */
 
 import { join } from "node:path";
@@ -448,6 +451,14 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			/* ignore */
 		}
+	});
+
+	// 关掉写线程：worker 是 unref 的，不主动 close 可能丢最后一轮；
+	// 留着已关闭的 client 会让下个会话的 recordTurn 静默丢弃，所以置空重开。
+	pi.on("session_shutdown", async () => {
+		const current = client;
+		client = undefined;
+		await current?.close();
 	});
 
 	pi.registerCommand("token", {

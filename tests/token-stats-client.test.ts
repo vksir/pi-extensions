@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -97,4 +98,48 @@ test("client：关闭后的写请求静默丢弃，查询报错", async () => {
 	await assert.rejects(client.dayRows(), /closed/);
 	await assert.rejects(client.rateRows(0), /closed/);
 	rmSync(dir, { recursive: true, force: true });
+});
+
+test("client：worker 不保活进程，不 close 也能自行退出（pi -p 能收工）", () => {
+	const dir = tempDir();
+	// 子进程模拟 `pi -p`：开 client、投递一轮 turn，然后什么都不做。
+	// 若 worker 未 unref，事件循环被挂住，子进程只能等 spawnSync 的超时杀掉。
+	const script = join(dir, "orphan.ts");
+	const clientUrl = new URL("../extensions/lib/token-stats-client.ts", import.meta.url).href;
+	writeFileSync(
+		script,
+		[
+			`import { openTokenStatsClient } from ${JSON.stringify(clientUrl)};`,
+			`const client = openTokenStatsClient({ dbPath: ${JSON.stringify(dbPath(dir))}, legacyPath: ${JSON.stringify(join(dir, "token-stats.json"))} });`,
+			`client.recordTurn(${JSON.stringify(turn(100))});`,
+			`process.stdout.write("recorded\\n");`,
+		].join("\n"),
+	);
+
+	const child = spawnSync(process.execPath, [script], { encoding: "utf-8", timeout: 10_000 });
+	try {
+		assert.equal(child.signal, null, `子进程没自行退出，被超时杀掉：${child.error?.message ?? ""}`);
+		assert.equal(child.status, 0, child.stderr);
+		assert.equal(child.stdout.trim(), "recorded");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("client：close() 等已投递的 turn 落库后才返回", async () => {
+	const dir = tempDir();
+	const client = openTokenStatsClient({ dbPath: dbPath(dir), legacyPath: join(dir, "token-stats.json") });
+	// 不查询，直接关：收尾时要临时保活 worker，把队列里的写全部落库
+	for (let i = 0; i < 20; i += 1) client.recordTurn(turn(100));
+	await client.close();
+
+	const reopened = openTokenStatsClient({ dbPath: dbPath(dir), legacyPath: join(dir, "token-stats.json") });
+	try {
+		const rows = await reopened.dayRows();
+		assert.equal(rows.length, 1);
+		assert.equal(rows[0].output, 2_000);
+	} finally {
+		await reopened.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

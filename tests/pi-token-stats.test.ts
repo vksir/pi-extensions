@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { initTheme, type ExtensionContext, type ReadonlyFooterDataProvider, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { initTheme, type ExtensionAPI, type ExtensionContext, type ReadonlyFooterDataProvider, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { createFirstTokenTimer, createRateFooter, formatFirstToken, formatRate, insertRate, outputRate, shrinkPadding } from "../extensions/lib/footer-rate.ts";
 import { averageFirstTokenMs, averageOutputRate, recordSessionTurn, type SessionTurn } from "../extensions/lib/session-usage.ts";
-import { parseRateWindow, renderRate, renderStats, tokenArgumentCompletions } from "../extensions/pi-token-stats.ts";
+import tokenStatsExtension, { parseRateWindow, renderRate, renderStats, tokenArgumentCompletions } from "../extensions/pi-token-stats.ts";
 import type { RateModelRow } from "../extensions/lib/token-stats-db.ts";
 
 // 内置 FooterComponent 渲染时会取当前主题的颜色。
@@ -357,4 +361,67 @@ test("tokenArgumentCompletions：补全保留已写好的参数", () => {
 	assert.ok(!values("all ").includes("all"));
 	// 没有候选
 	assert.equal(tokenArgumentCompletions("zzz"), null);
+});
+
+test("session_shutdown：写线程落库后关闭，下个会话重新打开", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-token-stats-ext-"));
+	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+		const pi = {
+			on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+				handlers.set(event, handler);
+			},
+			registerEntryRenderer: () => {},
+			registerCommand: () => {},
+			getSettings: () => ({}),
+		};
+		tokenStatsExtension(pi as unknown as ExtensionAPI);
+
+		const ctx = { mode: "print", sessionManager: { getSessionId: () => "s1", getSessionName: () => undefined } };
+		const turnEnd = (output: number): void => {
+			handlers.get("turn_end")!(
+				{
+					message: {
+						role: "assistant",
+						provider: "p",
+						model: "m",
+						usage: { input: 1, output, cacheRead: 0, cacheWrite: 0, cost: { total: 0.1 } },
+						durationMs: 1_000,
+						timestamp: 0,
+					},
+				},
+				ctx,
+			);
+		};
+		const shutdown = () => handlers.get("session_shutdown")!({ type: "session_shutdown" }, ctx);
+		const totals = () => {
+			const db = new DatabaseSync(join(dir, "pi-token-stats", "token-stats.db"));
+			try {
+				return db.prepare("select count(*) as turns, sum(output) as output from turn").get() as {
+					turns: number;
+					output: number;
+				};
+			} finally {
+				db.close();
+			}
+		};
+
+		// 只投递不关：session_shutdown 必须等写线程把这一轮落库再返回
+		turnEnd(10);
+		await shutdown();
+		assert.equal(totals().turns, 1);
+		assert.equal(totals().output, 10);
+
+		// 关掉后的 client 不能留着：下个会话（/reload、切换会话）要能重新懒启动
+		turnEnd(5);
+		await shutdown();
+		assert.equal(totals().turns, 2);
+		assert.equal(totals().output, 15);
+	} finally {
+		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

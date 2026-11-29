@@ -3,6 +3,10 @@
  *
  * `recordTurn` 只是 postMessage，立即返回，不碰 SQLite，也不占主线程。
  * 查询返回 Promise；worker 按消息顺序处理，所以查询前投递的 turn 一定已经提交。
+ *
+ * worker 会被 `unref()`：它只负责写盘，不参与决定进程何时退出（否则 `pi -p` 跑完
+ * 一轮后会被这个句柄挂住）。`close()` 会临时 `ref()` 回来并等 worker 处理完已投递
+ * 的消息，由 `pi-token-stats.ts` 的 `session_shutdown` 负责调用。
  */
 
 import { Worker } from "node:worker_threads";
@@ -63,6 +67,11 @@ export function openTokenStatsClient(options: TokenStatsClientOptions): TokenSta
 	worker.on("exit", (code) => {
 		if (!closed) fail(new Error(`token-stats worker exited with ${code}`));
 	});
+	// 写线程是后台资源，不该决定进程寿命：`pi -p` 跑完一轮后主线程没有别的句柄，
+	// worker 若保活，进程就永远不退出（只能等外部 timeout 杀掉）。
+	// 收尾由 close() 里临时 ref() 回来，保证最后几轮写完再走。
+	// 必须挂在所有监听之后：`message` 监听会把底层 MessagePort 重新 ref。
+	worker.unref();
 
 	type QueryRequest =
 		| { type: "dayRows"; from?: string }
@@ -101,6 +110,8 @@ export function openTokenStatsClient(options: TokenStatsClientOptions): TokenSta
 			if (closed) return;
 			closed = true;
 			fail(new Error("token-stats client is closed"));
+			// 收尾期间重新保活：已投递的 turn 必须落库，不能因为 unref 让进程先走
+			worker.ref();
 			try {
 				worker.postMessage({ type: "close" } satisfies WorkerRequest);
 			} catch {
