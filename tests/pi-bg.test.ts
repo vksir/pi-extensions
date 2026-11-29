@@ -746,21 +746,33 @@ test("金样：覆盖目标的 schema 与 outputSchema 仍与内置 bash 一致"
 	]);
 });
 
-test("长命令用后台工具的规则随预算走，关闭时退回默认 3 分钟；两条都禁止 sleep 等结果", () => {
-	const off = setup({ promoteAfterSeconds: 0 });
-	assert.deepEqual(off.tools.get("bash_bg").promptGuidelines, [
-		"Use bash_bg for commands that may take over 3 minutes, unless their result blocks the next step.",
-		"Do not sleep to wait for a bash_bg job; its output arrives as a message when it finishes.",
+test("守则不分工具，全挂在 bg_job 上；长命令的名字与阈值都跟后端和预算走", () => {
+	const both = setup({ promoteAfterSeconds: 90 });
+	assert.deepEqual(both.tools.get("bg_job").promptGuidelines, [
+		"Use bash_bg or codemode_bg for commands or scripts that may take over 90 seconds.",
+		"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
 	]);
-	assert.deepEqual(off.tools.get("codemode_bg").promptGuidelines, [
-		"Use codemode_bg for scripts that may take over 3 minutes, unless their result blocks the next step.",
-		"Do not sleep to wait for a codemode_bg job; its result arrives as a message when it finishes.",
+	assert.equal(both.tools.get("bash_bg").promptGuidelines, undefined);
+	assert.equal(both.tools.get("codemode_bg").promptGuidelines, undefined);
+
+	// 预算关闭：阈值退回默认 3 分钟（「长命令用后台工具」不依赖兜底是否开启）
+	const off = setup({ promoteAfterSeconds: 0 });
+	assert.deepEqual(off.tools.get("bg_job").promptGuidelines, [
+		"Use bash_bg or codemode_bg for commands or scripts that may take over 3 minutes.",
+		"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
 	]);
 
-	const on = setup({ promoteAfterSeconds: 90 });
-	assert.deepEqual(on.tools.get("bash_bg").promptGuidelines, [
-		"Use bash_bg for commands that may take over 90 seconds, unless their result blocks the next step.",
-		"Do not sleep to wait for a bash_bg job; its output arrives as a message when it finishes.",
+	// 只有一个后端时不点名模型看不见的工具
+	const bashOnly = setup({ active: ["bash"] });
+	assert.deepEqual(bashOnly.tools.get("bg_job").promptGuidelines, [
+		"Use bash_bg for commands that may take over 3 minutes.",
+		"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
+	]);
+
+	const codemodeOnly = setup({ active: ["codemode"] });
+	assert.deepEqual(codemodeOnly.tools.get("bg_job").promptGuidelines, [
+		"Use codemode_bg for scripts that may take over 3 minutes.",
+		"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
 	]);
 });
 

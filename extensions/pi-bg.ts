@@ -8,7 +8,9 @@
  *   /bg [all | show <id> | kill <id>]               人工入口，0 常驻
  *
  * 任务 id 在一切文本里都写成 `bg_job <id>`（`jobRef`）：裸 8 位十六进制 id 与子 Agent 的
- * id 同形，模型会误调 `get_subagent_result`。模型可见文案统一在 `extensions/prompt/pi-bg.ts`。
+ * id 同形，模型会误调 `get_subagent_result`。模型可见文案统一在 `extensions/prompt/pi-bg.ts`；
+ * 两条跨调用的守则都挂在 `bg_job` 上——守则平铺进 rules 段本来就不分工具，而所有后台任务
+ * （含转后台的）在文案里都叫 `bg_job`，挂一处就盖全。
  *
  * 两个后台工具都是**薄壳**，执行一律委托内置实现（ADR-0006）：
  *   - bash_bg 走 `ctx.executeTool("bash", ...)`；
@@ -457,7 +459,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			if (codemodeBackend) registerPromotingCodemode(codemodeBackend);
 		}
 
-		// 规则里的阈值取预算；关闭时退回默认值——「长命令用后台工具」这条建议不依赖兜底是否开启。
+		// 守则里的阈值取预算；关闭时退回默认值——「长命令用后台工具」这条建议不依赖兜底是否开启。
 		const guidelineThreshold = budgetText((budgetMs > 0 ? budgetMs : DEFAULT_PROMOTE_SECONDS * 1000) / 1000);
 
 		if (bash) {
@@ -465,11 +467,8 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				name: "bash_bg",
 				label: "Bash (background)",
 				description: piBgPrompt.declarations.bashBg.description,
+				// 守则不挂在这里：守则不分工具，统一挂在 bg_job 上（见下方 bg_job 注册）。
 				promptSnippet: piBgPrompt.system.snippets.bashBg,
-				promptGuidelines: [
-					piBgPrompt.system.guidelines.bashBg(guidelineThreshold),
-					piBgPrompt.system.guidelines.bashBgDone,
-				],
 				// 直接复用内置工具的 schema：pi 给 bash 加参数时这里自动跟上
 				parameters: bash.parameters,
 				prepareLoadout: hideWhenUnavailable("bash", "bash_bg"),
@@ -503,11 +502,8 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				name: "codemode_bg",
 				label: "Codemode (background)",
 				description: piBgPrompt.declarations.codemodeBg.description,
+				// 守则同样统一挂在 bg_job 上。
 				promptSnippet: piBgPrompt.system.snippets.codemodeBg,
-				promptGuidelines: [
-					piBgPrompt.system.guidelines.codemodeBg(guidelineThreshold),
-					piBgPrompt.system.guidelines.codemodeBgDone,
-				],
 				parameters: codemodeBackend.parameters,
 				prepareLoadout: hideWhenUnavailable("codemode", "codemode_bg"),
 
@@ -543,6 +539,16 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			label: "Background jobs",
 			description: piBgPrompt.declarations.bgJob.description,
 			promptSnippet: piBgPrompt.system.snippets.bgJob,
+			// 两条守则集中在这里：一条管「长活先转后台」（按可用后端点名），
+			// 一条管「转后台后不许原地等」（bash_bg / codemode_bg / 晋升在文案里统称 bg_job）。
+			promptGuidelines: [
+				piBgPrompt.system.guidelines.backgroundTools(
+					bash !== undefined,
+					codemodeBackend !== undefined,
+					guidelineThreshold,
+				),
+				piBgPrompt.system.guidelines.bgJobWait,
+			],
 			parameters: Type.Object({
 				action: StringEnum(["list", "show", "kill"] as const, {
 					description: piBgPrompt.declarations.bgJob.parameters.action,

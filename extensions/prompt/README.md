@@ -60,6 +60,7 @@ export const piBgPrompt = {
 - **`promptGuidelines` 只对声明给模型的工具生效**：`prepareLoadout` 隐藏工具即消失，不需要额外条件判断。
 - **覆盖同名内置工具时**，`promptGuidelines` / `promptSnippet` / `description` / `outputSchema` 必须继承内置那份，否则等于静默删掉 pi 自己的规则（例如 bash 的 `You can inspect PI_* environment variables…`）。
 - 判断依据是**调用频次**：低频工具的规则放返回文本（每次调用付一次）；高频工具的规则放 `promptGuidelines`（每请求付一次，但不重复长文）。
+- **pi-bg 的守则统一挂 `bg_job`**：守则平铺进 rules 段，不按工具分组，而文案里所有后台任务（含转后台的）都叫 `bg_job`，挂一处就能盖全，不要拆回 `bash_bg` / `codemode_bg`。后端只有一个可用时由 `backgroundTools()` 自动收窄工具名。
 
 ## 文案规范
 

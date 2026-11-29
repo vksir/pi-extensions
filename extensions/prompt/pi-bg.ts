@@ -48,18 +48,24 @@ export const piBgPrompt = {
 		},
 		/**
 		 * 常驻·系统提示词：Guidelines 段的规则。
-		 * 挂在 bash_bg / codemode_bg 上——工具被 prepareLoadout 隐藏时规则自动消失。
-		 * 覆盖版 bash / codemode 不加载它，避免「用 bash_bg」这条建议漏进脚本视角。
+		 * 全部挂在 `bg_job` 上：pi 把守则平铺进 rules 段，本来就不分工具；而「后台任务」在文案里
+		 * 只有一个名字 `bg_job`（启动返回、晋升返回、列表都这么写），所以转后台的调用也落在同一条
+		 * 规则里，不需要按后端各写一遍。`bg_job` 只在一个后端可用时注册，名字随之收窄。
 		 */
 		guidelines: {
-			bashBg: (threshold: string) =>
-				`Use bash_bg for commands that may take over ${threshold}, unless their result blocks the next step.`,
-			codemodeBg: (threshold: string) =>
-				`Use codemode_bg for scripts that may take over ${threshold}, unless their result blocks the next step.`,
-			// 结束即回传：这两个规则挡住「起完任务就 sleep 干等」。
-			bashBgDone: "Do not sleep to wait for a bash_bg job; its output arrives as a message when it finishes.",
-			codemodeBgDone:
-				"Do not sleep to wait for a codemode_bg job; its result arrives as a message when it finishes.",
+			/**
+			 * 常驻·系统提示词：长命令 / 长脚本改用后台工具。
+			 * 参数是后端可用性（只有一个后端时不点名模型看不见的工具）与已格式化的阈值。
+			 * 不留「结果阻塞下一步」的例外：预算一到，前台长命令照样被转后台，等不出结果。
+			 */
+			backgroundTools: (bash: boolean, codemode: boolean, threshold: string) => {
+				const tools = bash && codemode ? "bash_bg or codemode_bg" : bash ? "bash_bg" : "codemode_bg";
+				const nouns = bash && codemode ? "commands or scripts" : bash ? "commands" : "scripts";
+				return `Use ${tools} for ${nouns} that may take over ${threshold}.`;
+			},
+			// 常驻·系统提示词：结束即回传，禁止 sleep / poll / wait 干等；晋升出来的任务同样是 bg_job。
+			bgJobWait:
+				"Never sleep, poll, or wait for a bg_job. Its output arrives automatically as a message when it finishes.",
 		},
 	},
 
