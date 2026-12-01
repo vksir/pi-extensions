@@ -42,8 +42,39 @@
 ## 折叠与展开
 
 - 用 pi 给的开关，不要自己造：消息/entry 用 `options.expanded`，工具行用 `context.expanded`。
-- 展开提示用 `context.keyHint("app.tools.expand", "to expand")`，跟随用户的键位设置，不写死 `ctrl+o` 文案（消息卡片这类没有 context 的地方才写字面量）。
+- 展开提示用 `keyHint("app.tools.expand", "to expand")`（工具行在 `context` 上，消息/entry 在 `options` 上），跟随用户的键位设置，不写死 `ctrl+o` 文案。
 - 折叠行数、单行字符数写在模块常量里（如 `COLLAPSED_LINES = 4`、`ARG_PREVIEW_CHARS = 100`），渲染函数只读常量。
+
+## 鼠标点击展开
+
+pi 只给**工具块**包点击处理（`tool-execution.js` 的 `createResultRegion()` → `MouseRegion`），
+自定义消息卡片（`custom-message.js` 的 `CustomMessageComponent`）没有 —— 所以 `agent_job send` 能点开，
+`agent_message` 默认点不开。为了两边一致，`lib/tui/agent-message.ts` 自己补了一层 `MouseRegion`：
+
+- 点击只翻**本张**卡片；ctrl+o 走全局 `toolOutputExpanded`、覆盖所有卡片 —— 和工具块同一套语义。
+- 状态放模块内的 `WeakMap`（键是 `CustomMessage` 对象）：`CustomMessageComponent.rebuild()` 在 ctrl+o /
+  主题切换 / `outputPad` 变化时都会重新调用渲染器、重建组件，状态放组件字段里会丢。
+- 卡片按状态自己重建内部 `Box`：点击只换来一帧 render，`MessageRenderOptions` 没有 `invalidate` 钩子，
+  内容必须在点击回调里就换好。
+- 只在全屏（alt-screen）模式有鼠标事件；主屏模式 pi 根本没有鼠标分发。
+- entry 渲染器（`/agent list`、`/bg` 等卡片）同样没有点击处理，本次只补了消息卡片。
+
+### pi 上游补上之后怎么删
+
+`CustomMessageComponent.rebuild()` 里如果出现 `new MouseRegion(component, …)`（与 `tool-execution.js`
+的写法相同），说明 pi 已经自己接管点击：
+
+```bash
+rg -n "new MouseRegion" node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/custom-message.js
+```
+
+有输出就按下面收尾：
+
+1. 删掉 `agent-message.ts` 里的 `MouseRegion` 包装、`AgentMessageCard`、`expansions` / `syncExpansion()`；
+2. 渲染器回到只读 `options.expanded` 的纯函数，点击交给 pi（它的 `setExpanded()` 会重新调用渲染器）；
+3. 如果上游连逐条展开状态（`messageId`）一起补了，本节整段删掉；
+4. 删掉 `tests/pi-herdr-agent.test.ts` 里 "agent message card expands on left click" 那条测试，再跑
+   `node --test tests/pi-herdr-agent.test.ts`。
 
 ## 宽度
 
@@ -84,6 +115,7 @@
 - 文件头有没有「展示位置 + 效果示例」？
 - 颜色是否全部来自主题 token？
 - 折叠/展开是否走 pi 的 `expanded`？
+- 带点击展开的卡片是否同时照顾了「点击只翻自己、ctrl+o 覆盖全部」（见「鼠标点击展开」）？
 - 渲染器里有没有 `await`、I/O 或状态突变？（`render()` 必须同步、无副作用）
 - 40 列终端下会不会溢出？
 

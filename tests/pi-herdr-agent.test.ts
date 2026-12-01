@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { Component } from "@earendil-works/pi-tui";
 import {
 	formatAgentEnvelope,
 	parseAgentEnvelope,
@@ -53,7 +54,7 @@ interface FakePi {
 	entries: { type: string; data: any }[];
 	userMessages: string[];
 	messages: { message: { customType?: string; content?: unknown; details?: unknown }; options?: unknown }[];
-	messageRenderers: Map<string, (message: any, options: any, theme: any) => { render(width: number): string[] } | undefined>;
+	messageRenderers: Map<string, (message: any, options: any, theme: any) => Component | undefined>;
 	settings: { steeringMode?: "all" | "one-at-a-time"; followUpMode?: "all" | "one-at-a-time" };
 	getSettings: () => { steeringMode?: "all" | "one-at-a-time"; followUpMode?: "all" | "one-at-a-time" };
 	registerTool: (definition: {
@@ -510,6 +511,67 @@ test("agent messages render as a card, collapsed when long", async () => {
 	const expanded = render(true);
 	assert.equal(expanded.filter((line) => /^line \d+$/.test(line)).length, 8);
 	assert.ok(!expanded.some((line) => line.includes("more lines")));
+});
+
+test("agent message card expands on left click, and ctrl+o overrides it", async () => {
+	const { pi } = await setup();
+	const renderer = pi.messageRenderers.get("pi-herdr-agent");
+	assert.ok(renderer);
+
+	const theme = {
+		fg: (_token: string, text: string) => text,
+		bg: (_token: string, text: string) => text,
+		bold: (text: string) => text,
+	};
+	const body = Array.from({ length: 8 }, (_, index) => `line ${index + 1}`).join("\n");
+	// 同一张卡片：状态按 message 对象存，复用对象才能验证重建后还在。
+	const message = {
+		customType: "pi-herdr-agent",
+		content: "<xml/>",
+		display: true,
+		details: { from: "aaaa", name: "kid", type: "reply", body },
+	};
+	const options = (expanded: boolean) => ({
+		expanded,
+		outputPad: 0,
+		keyHint: (_id: string, description: string) => `ctrl+o ${description}`,
+	});
+	const render = (expanded: boolean) => {
+		const card = renderer!(message, options(expanded), theme);
+		assert.ok(card);
+		return card;
+	};
+	const bodyLines = (card: Component) =>
+		card.render(80).filter((line) => /^line \d+$/.test(line.trim())).length;
+	const click = (card: Component, type: "press" | "click" = "click", button: "left" | "right" = "left") =>
+		card.handleMouse!({
+			type,
+			button,
+			x: 0,
+			y: 0,
+			screenX: 0,
+			screenY: 0,
+			width: 80,
+			height: 10,
+			shift: false,
+			alt: false,
+			ctrl: false,
+		});
+
+	const card = render(false);
+	assert.equal(bodyLines(card), 4);
+	click(card, "press");
+	assert.equal(bodyLines(card), 4);
+	click(card);
+	assert.equal(bodyLines(card), 8);
+	click(card);
+	assert.equal(bodyLines(card), 4);
+
+	// 点击只翻自己；没有 ctrl+o 时重建（主题切换 / outputPad）不丢状态。
+	click(render(false));
+	assert.equal(bodyLines(render(false)), 8);
+	assert.equal(bodyLines(render(true)), 8);
+	assert.equal(bodyLines(render(false)), 4);
 });
 
 test("agent_job send renders the message under a bold header, collapsed when long", async () => {
