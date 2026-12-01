@@ -30,9 +30,9 @@ export const piProgressPrompt = {
 			progress: "Report progress to the user",
 		},
 		guidelines: {
-			// 常驻·系统提示词。何时调用；工具名必须出现（守则平铺进 rules 段，没有前缀）。
+			// 常驻·系统提示词。何时调用、何时不调用；工具名必须出现（守则平铺进 rules 段，没有前缀）。
 			progress:
-				"ALWAYS use progress to state your immediate goal only when starting a major milestone, switching technical approach, or after successfully resolving a blocker.",
+				"Use progress whenever you shift to a new sub-goal, change strategy, or hit a blocker during multi-step tasks. Do not call it for routine retries, polling, or consecutive actions under the same sub-goal.",
 		},
 	},
 
