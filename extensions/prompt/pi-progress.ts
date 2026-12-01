@@ -13,9 +13,8 @@ export const piProgressPrompt = {
 
 	declarations: {
 		progress: {
-			// 常驻·工具声明。只讲调用时机（阶段变化 + 用户要进展），用途交给工具名与索引行。
-			description:
-				"Call it when you start a stage or switch approach during a long or complex task, and whenever the user asks for progress.",
+			// 常驻·工具声明。只说做什么；调用时机交给守则，索引行管「有这个工具」。
+			description: "State your immediate goal.",
 			parameters: {
 				// 常驻·工具声明。
 				text: "One short sentence. Say what you are doing now, not what you already did.",
@@ -23,20 +22,25 @@ export const piProgressPrompt = {
 		},
 	},
 
-	// ─── 常驻·系统提示词（工具索引行） ───
+	// ─── 常驻·系统提示词（索引行 / 守则） ───
 
 	system: {
 		snippets: {
 			// 常驻·系统提示词。索引行只回答「有这个工具」。
 			progress: "Report progress to the user",
 		},
+		guidelines: {
+			// 常驻·系统提示词。何时调用；工具名必须出现（守则平铺进 rules 段，没有前缀）。
+			progress:
+				"ALWAYS use progress to state your immediate goal only when starting a major milestone, switching technical approach, or after successfully resolving a blocker.",
+		},
 	},
 
 	// ─── 每次调用·工具返回 ───
 
 	results: {
-		/** 每次调用。设置成功。 */
-		shown: () => "progress set.",
+		/** 每次调用。设置成功；界面不显示这条，只给模型确认。 */
+		shown: () => "Success.",
 
 		errors: {
 			/** 每次调用。 */

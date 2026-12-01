@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
-import { renderProgressCall } from "../extensions/lib/tui/progress.ts";
+import { renderProgressCall, renderProgressResult } from "../extensions/lib/tui/progress.ts";
 import { normalizeMaxLines } from "../extensions/pi-progress.ts";
 import { piProgressPrompt } from "../extensions/prompt/pi-progress.ts";
 
@@ -35,9 +35,11 @@ interface ToolDefinition {
 	label: string;
 	description: string;
 	promptSnippet?: string;
+	promptGuidelines?: string[];
 	parameters: unknown;
 	execute: (...args: unknown[]) => Promise<any>;
 	renderCall?: (args: unknown, theme: unknown, context: unknown) => { render(width: number): string[] };
+	renderResult?: (...args: unknown[]) => { render(width: number): string[] };
 }
 
 interface Setup {
@@ -176,13 +178,15 @@ test("normalizeMaxLines 把非法值与越界值收进 1-10", () => {
 	assert.equal(normalizeMaxLines("5"), 5);
 });
 
-test("progress 注册为模型可见工具，带索引行", async () => {
+test("progress 注册为模型可见工具，带索引行与守则", async () => {
 	const { tool } = await setup();
 	assert.equal(tool.name, "progress");
 	assert.equal(tool.label, "Progress");
 	assert.equal(tool.description, piProgressPrompt.declarations.progress.description);
 	assert.equal(tool.promptSnippet, piProgressPrompt.system.snippets.progress);
+	assert.deepEqual(tool.promptGuidelines, [piProgressPrompt.system.guidelines.progress]);
 	assert.ok(tool.renderCall);
+	assert.ok(tool.renderResult);
 });
 
 // ─── widget ───
@@ -273,7 +277,7 @@ test("没有 UI 时只返回确认，不碰 widget", async () => {
 
 	assert.deepEqual(widgets, []);
 	assert.equal(result.isError, undefined);
-	assert.equal(result.content[0].text, "progress set.");
+	assert.equal(result.content[0].text, "Success.");
 });
 
 // ─── 输入校验与记录 ───
@@ -413,4 +417,30 @@ test("工具调用行显示工具名与一句话进展", () => {
 		"progress Wiring the retry loop into the uploader",
 	]);
 	assert.deepEqual(render({}), ["progress"]);
+});
+
+// ─── 工具结果行 ───
+
+test("成功的结果行不占位置", () => {
+	const result = { content: [{ type: "text", text: "Success." }], details: { text: "Running the auth tests" } };
+	const context = { isError: false };
+	assert.deepEqual(renderProgressResult(result as never, {} as never, theme as never, context as never).render(80), []);
+});
+
+test("错误的结果行用 error 色显示错误文案", () => {
+	const tokens: string[] = [];
+	const recording = {
+		fg(token: string, text: string) {
+			tokens.push(token);
+			return text;
+		},
+	};
+	const result = { content: [{ type: "text", text: "Error: progress text is empty." }] };
+	const context = { isError: true };
+
+	const lines = renderProgressResult(result as never, {} as never, recording as never, context as never)
+		.render(80)
+		.map((line) => line.trimEnd());
+	assert.deepEqual(lines, ["Error: progress text is empty."]);
+	assert.deepEqual(tokens, ["error"]);
 });

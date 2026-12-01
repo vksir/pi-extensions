@@ -22,7 +22,7 @@
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { inSubAgentProcess } from "./lib/herdr.ts";
-import { renderProgressCall } from "./lib/tui/progress.ts";
+import { renderProgressCall, renderProgressResult } from "./lib/tui/progress.ts";
 import {
 	PROGRESS_INFO_ENTRY,
 	progressInfoEntryRenderer,
@@ -183,6 +183,7 @@ export default function progressExtension(pi: ExtensionAPI): void {
 			label: "Progress",
 			description: piProgressPrompt.declarations.progress.description,
 			promptSnippet: piProgressPrompt.system.snippets.progress,
+			promptGuidelines: [piProgressPrompt.system.guidelines.progress],
 			parameters: Type.Object({
 				text: Type.String({
 					description: piProgressPrompt.declarations.progress.parameters.text,
@@ -210,6 +211,7 @@ export default function progressExtension(pi: ExtensionAPI): void {
 			},
 
 			renderCall: renderProgressCall,
+			renderResult: renderProgressResult,
 		});
 
 		pi.registerCommand("progress", {
