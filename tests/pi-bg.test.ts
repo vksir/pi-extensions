@@ -237,8 +237,10 @@ test("/bg 卡片：在跑全显，已完成只取最新 5 条", () => {
 
 import { hasBusyActivity } from "../extensions/lib/activity.ts";
 import { captureCodemodeTool, registerPiBg } from "../extensions/pi-bg.ts";
-import { visibleJobs } from "../extensions/lib/tui/bg-info.ts";
+import { BG_INFO_ENTRY, visibleJobs } from "../extensions/lib/tui/bg-info.ts";
+import { VisualTailPreview, stripTruncationFooter, truncationWarning } from "../extensions/lib/tui/visual-tail.ts";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 
 interface FakePi {
 	pi: ExtensionAPI;
@@ -249,6 +251,8 @@ interface FakePi {
 	entries: Array<{ type: string; data: any }>;
 	captured: any[];
 	settings: Record<string, unknown>;
+	messageRenderers: Map<string, any>;
+	entryRenderers: Map<string, any>;
 }
 
 /** 内置工具的假 schema：测试只需证明「直接复用引用」，形状不重要。 */
@@ -269,14 +273,16 @@ function fakePi(active: string[] = ["bash", "codemode"]): FakePi {
 	const entries: Array<{ type: string; data: any }> = [];
 	const captured: any[] = [];
 	const settings: Record<string, unknown> = {};
+	const messageRenderers = new Map<string, any>();
+	const entryRenderers = new Map<string, any>();
 	const pi = {
 		registerTool: (def: any) => {
 			captured.push(def);
 			tools.set(def.name, def);
 		},
 		registerCommand: (name: string, options: any) => commands.set(name, options),
-		registerMessageRenderer: () => {},
-		registerEntryRenderer: () => {},
+		registerMessageRenderer: (customType: string, renderer: any) => messageRenderers.set(customType, renderer),
+		registerEntryRenderer: (customType: string, renderer: any) => entryRenderers.set(customType, renderer),
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		sendMessage: (message: any, options: any) => sent.push({ message, options }),
 		appendEntry: (type: string, data: unknown) => entries.push({ type, data }),
@@ -290,7 +296,7 @@ function fakePi(active: string[] = ["bash", "codemode"]): FakePi {
 			})),
 		getActiveTools: () => [...active],
 	} as unknown as ExtensionAPI;
-	return { pi, tools, commands, sent, handlers, entries, captured, settings };
+	return { pi, tools, commands, sent, handlers, entries, captured, settings, messageRenderers, entryRenderers };
 }
 
 /** 注册扩展并跑一次 `session_start`：工具是在那里注册的。 */
@@ -806,4 +812,188 @@ test("running background jobs register as process activity", async () => {
 
 	await tools.get("bg_job")!.execute("call-2", { action: "kill", id }, undefined, undefined, ctx);
 	assert.equal(hasBusyActivity(), false);
+});
+
+// ─── TUI 回显：与内置 bash 工具同款折叠 ───
+
+/** 测试用主题：不掉色，只验证结构与行数。 */
+const plainTheme = {
+	fg: (_token: string, text: string) => text,
+	bold: (text: string) => text,
+	bg: (_token: string, text: string) => text,
+} as any;
+
+const keyHintStub = () => "ctrl+o to expand";
+
+/** 渲染成可断言的文本：去掉 Box 每行末尾补的空白。 */
+function renderText(component: { render(width: number): string[] }, width = 80): string {
+	return component
+		.render(width)
+		.map((line) => line.trim())
+		.join("\n");
+}
+
+function lines(count: number): string {
+	return Array.from({ length: count }, (_, index) => String(index + 1)).join("\n");
+}
+
+test("VisualTailPreview 只留最后 5 个视觉行，并在顶部报隐藏行数", () => {
+	const preview = new VisualTailPreview({
+		text: lines(120),
+		maxLines: 5,
+		hint: (hidden) => `... (${hidden} earlier lines, ctrl+o to expand)`,
+	});
+	const rendered = preview.render(80);
+	assert.equal(rendered.length, 6);
+	assert.match(rendered[0]!, /115 earlier lines/);
+	assert.deepEqual(
+		rendered.slice(1).map((line) => line.trim()),
+		["116", "117", "118", "119", "120"],
+	);
+
+	// 不足 5 行时原样返回，不画提示
+	assert.deepEqual(
+		new VisualTailPreview({ text: "a\nb", maxLines: 5, hint: () => "x" }).render(80).map((line) => line.trim()),
+		["a", "b"],
+	);
+});
+
+test("VisualTailPreview 在窄终端下每行不超过宽度", () => {
+	const preview = new VisualTailPreview({
+		text: "a-very-long-line-that-wraps\nsecond",
+		maxLines: 2,
+		hint: () => "... (3 earlier lines, ctrl+o to expand)",
+	});
+	for (const line of preview.render(20)) {
+		assert.ok(visibleWidth(line) <= 20, `line too wide: ${JSON.stringify(line)}`);
+	}
+});
+
+test("stripTruncationFooter 只摘掉末尾带自己路径的脚注", () => {
+	const path = "C:/Temp/pi-bash-abc.log";
+	const body = `1\n2\n\n[Showing lines 1-2 of 9. Full output: ${path}]`;
+	assert.equal(stripTruncationFooter(body, path), "1\n2");
+	assert.equal(stripTruncationFooter(body, "C:/Temp/other.log"), body);
+	assert.equal(stripTruncationFooter(body, undefined), body);
+});
+
+test("truncationWarning 与 bash 卡片同一套写法", () => {
+	assert.equal(
+		truncationWarning("C:/Temp/x.log", { outputLines: 2000, totalLines: 3000, truncatedBy: "lines", maxBytes: 51200 }),
+		"[Full output: C:/Temp/x.log. Truncated: showing 2000 of 3000 lines]",
+	);
+	assert.equal(
+		truncationWarning(undefined, { outputLines: 2000, totalLines: 3000, truncatedBy: "bytes", maxBytes: 51200 }),
+		"[Truncated: 2000 lines shown (50.0KB limit)]",
+	);
+	assert.equal(truncationWarning(undefined, undefined), undefined);
+});
+
+/** 造一份「bash 已截断」的工具结果，脚注与 details 和内置 bash 一致。 */
+function truncatedBashOutcome(count = 120) {
+	const path = "C:/Temp/pi-bash-abc.log";
+	return {
+		toolCall: { type: "toolCall", id: "call-1", name: "bash", arguments: {} },
+		result: {
+			content: [{ type: "text", text: `${lines(count)}\n\n[Showing lines 1-${count} of ${count}. Full output: ${path}]` }],
+			details: {
+				truncation: { truncated: true, truncatedBy: "lines", outputLines: count, totalLines: count, maxBytes: 51200 },
+				fullOutputPath: path,
+			},
+		},
+		isError: false,
+	};
+}
+
+test("完成消息卡片：折叠只画最后 5 行 + 提示 + 全文路径，展开显示全部", async () => {
+	const fake = setup();
+	const ctx = { executeTool: async () => truncatedBashOutcome() };
+	await fake.tools.get("bash_bg").execute("call-1", { command: "seq 1 120" }, undefined, undefined, ctx);
+	await until(() => fake.sent.length === 1);
+
+	const renderer = fake.messageRenderers.get("pi-bg");
+	assert.ok(renderer, "应注册 pi-bg 消息渲染器");
+	const message = fake.sent[0]!.message;
+
+	const collapsed = renderText(renderer(message, { expanded: false, outputPad: 1, keyHint: keyHintStub }, plainTheme));
+	assert.match(collapsed, /ctrl\+o to expand/);
+	assert.match(collapsed, /117/);
+	assert.match(collapsed, /120/);
+	assert.match(collapsed, /Full output: C:\/Temp\/pi-bash-abc\.log/);
+	// 折叠时正文从 116 开始，前面的行不画
+	assert.doesNotMatch(collapsed, /^\s*1$/m);
+	assert.doesNotMatch(collapsed, /Showing lines/);
+
+	const expanded = renderText(renderer(message, { expanded: true, outputPad: 1, keyHint: keyHintStub }, plainTheme));
+	assert.doesNotMatch(expanded, /ctrl\+o to expand/);
+	assert.match(expanded, /^\s*1$/m);
+	assert.match(expanded, /^\s*120$/m);
+	// 脚注被摘掉，改用 warning 行
+	assert.doesNotMatch(expanded, /Showing lines/);
+	assert.match(expanded, /\[Full output: C:\/Temp\/pi-bash-abc\.log\. Truncated: showing 120 of 120 lines\]/);
+});
+
+test("完成消息 details 带上来源、全文路径与截断信息", async () => {
+	const fake = setup();
+	const ctx = { executeTool: async () => truncatedBashOutcome() };
+	await fake.tools.get("bash_bg").execute("call-1", { command: "seq 1 120" }, undefined, undefined, ctx);
+	await until(() => fake.sent.length === 1);
+	const details = fake.sent[0]!.message.details;
+	assert.equal(details.origin, "start");
+	assert.equal(details.fullOutputPath, "C:/Temp/pi-bash-abc.log");
+	assert.deepEqual(details.truncation, {
+		outputLines: 120,
+		totalLines: 120,
+		truncatedBy: "lines",
+		maxBytes: 51200,
+	});
+});
+
+test("bg_job show：折叠只画尾部，展开显示全部；全文路径保留在头块", async () => {
+	const fake = setup();
+	const ctx = { executeTool: async () => truncatedBashOutcome() };
+	const started = await fake.tools.get("bash_bg").execute("call-1", { command: "seq 1 120" }, undefined, undefined, ctx);
+	const id = started.details.jobs[0].id;
+	await until(() => fake.sent.length === 1);
+
+	const tool = fake.tools.get("bg_job");
+	const result = await tool.execute("call-2", { action: "show", id }, undefined, undefined, ctx);
+	const context = { keyHint: keyHintStub, toolCallId: "call-2", expanded: false };
+
+	const collapsed = renderText(tool.renderResult(result, { expanded: false, isPartial: false }, plainTheme, context));
+	assert.match(collapsed, /^bg_job .* — bash_bg · done/m);
+	assert.match(collapsed, /command: seq 1 120/);
+	assert.match(collapsed, /full output: C:\/Temp\/pi-bash-abc\.log/);
+	assert.match(collapsed, /ctrl\+o to expand/);
+	assert.match(collapsed, /\b120\b/);
+	assert.doesNotMatch(collapsed, /^\s*1$/m);
+
+	const expanded = renderText(tool.renderResult(result, { expanded: true, isPartial: false }, plainTheme, context));
+	assert.doesNotMatch(expanded, /ctrl\+o to expand/);
+	assert.match(expanded, /^\s*1$/m);
+	assert.match(expanded, /^\s*120$/m);
+	assert.match(expanded, /\[Truncated: showing 120 of 120 lines\]/);
+});
+
+test("/bg show 卡片：折叠只画尾部，展开显示全部", async () => {
+	const fake = setup();
+	const ctx = { executeTool: async () => truncatedBashOutcome() };
+	const started = await fake.tools.get("bash_bg").execute("call-1", { command: "seq 1 120" }, undefined, undefined, ctx);
+	const id = started.details.jobs[0].id;
+	await until(() => fake.sent.length === 1);
+
+	await fake.commands.get("bg").handler(`show ${id}`, { mode: "tui" });
+	const entry = fake.entries.find((item) => item.type === BG_INFO_ENTRY && item.data?.detail);
+	assert.ok(entry, "应写入一条带 detail 的 entry");
+	const renderer = fake.entryRenderers.get(BG_INFO_ENTRY);
+	const collapsed = renderText(renderer(entry, { expanded: false, keyHint: keyHintStub }, plainTheme));
+	assert.match(collapsed, /command: seq 1 120/);
+	assert.match(collapsed, /ctrl\+o to expand/);
+	assert.match(collapsed, /\b120\b/);
+	assert.doesNotMatch(collapsed, /^\s*1$/m);
+
+	const expanded = renderText(renderer(entry, { expanded: true, keyHint: keyHintStub }, plainTheme));
+	assert.doesNotMatch(expanded, /ctrl\+o to expand/);
+	assert.match(expanded, /^\s*1$/m);
+	assert.match(expanded, /^\s*120$/m);
 });

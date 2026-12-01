@@ -207,8 +207,9 @@ node --test 'tests/herdr.test.ts' 'tests/pi-btw.test.ts' 'tests/session-snapshot
 
 ### 后台运行（bash_bg / codemode_bg / 前台转后台）
 
-两个后台工具都是内置工具的**薄壳**：真正的执行委托给 `bash` / `codemode`（`ctx.executeTool`），因此截断（尾部 2000 行 / 50KB，附全文临时文件路径）、退出码、结构化输出、`tool_call` hook 与权限检查全部与内置逐字一致；后台脚本里调 `tools.*` 的语义也与 `codemode` 相同。为什么不自研、也不做成 `bash` 的一个参数，见 [ADR-0006](docs/adr/0006-bg-tools-delegate-to-builtin.md)。
+两个后台工具都是内置工具的**薄壳**：真正的执行委托给 `bash` / `codemode`（`ctx.executeTool`），因此截断（`bash` 是尾部 2000 行 / 50KB + 全文临时文件；`codemode` 是它自己的 10k token 预算）、退出码、结构化输出、`tool_call` hook 与权限检查全部与内置逐字一致；后台脚本里调 `tools.*` 的语义也与 `codemode` 相同。为什么不自研、也不做成 `bash` 的一个参数，见 [ADR-0006](docs/adr/0006-bg-tools-delegate-to-builtin.md)。
 
+- **TUI 回显与内置 bash 工具一致**：完成消息卡片、`bg_job show` 的工具结果、`/bg show` 的卡片，折叠时都只画最后 5 个视觉行（按终端宽度折行后的行）并在顶部提示 `ctrl+o to expand`；输出被内置工具截断时，正文末尾的脚注改画成 `[Full output: … Truncated: showing X of Y lines]` 一行。模型看到的正文不变：`bash_bg` 继承内置 bash 的尾部截断，`codemode_bg` 继承 codemode 的 token 截断。实现集中在 `lib/tui/visual-tail.ts`。
 - 启动返回只有一行 `bg_job b3f1a2c4 started in background.`，完整结果**不**出现在 tool result 里，而是任务结束时以自定义消息 `pi-bg` 回传：头行 `[bg_job b3f1a2c4] bash_bg · npm test — done · exit 0 · 12s`，空行后是内置工具的原样输出（空输出为 `(no output)`）。
 - 回传走 `pi.sendMessage(..., { deliverAs: "steer", triggerTurn: true })`：不打断当前 LLM 调用，当前 turn 的工具跑完、下次调用前投递；agent 空闲时立刻起一轮。与 [@tintinweb/pi-subagents](https://www.npmjs.com/package/@tintinweb/pi-subagents) 的后台 Agent 同一通道。
 - 后台任务受**自己的** `AbortController` 约束。发起它的 tool call 被 Esc 中断不会连坐杀掉后台任务。

@@ -35,6 +35,10 @@
  * 绝不把工具入参的 signal 传给后台任务——父轮 Esc 会连坐。结果只有一条出口：
  * 结束后作为 `pi-bg` 消息回传；`bg_job` 不再兼任「等」。
  *
+ * TUI 回显与内置 bash 工具的结果卡片同一套折叠：完成消息、`bg_job show`、`/bg show` 折叠时
+ * 只画最后 5 个视觉行（`lib/tui/visual-tail.ts`），被截断时把正文脚注换成一行
+ * `[Full output: … Truncated: showing X of Y lines]`。模型看到的正文不变，仍由内置工具截断。
+ *
  * 存续域与会话绑定：`/new`、`/reload`、`/resume`、`/fork`、退出都会触发 `session_shutdown`，
  * 一律 abort 在跑任务；`/new` 与 `/reload` 还会重建扩展实例，任务表随之清空。唯一不伴随
  * shutdown 的 `session_start` 来自 `rebindCurrentSession`（同一会话内重绑定），那里保留在跑
@@ -45,24 +49,21 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	createBashToolDefinition,
 	createCodemodeExtension,
-	keyHint,
 	type AgentToolResult,
 	type AgentToolUpdateCallback,
 	type ExtensionAPI,
 	type ExtensionToolContext,
-	type Theme,
 	type ToolDefinition,
 	type ToolLoadout,
-	type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { registerBusyProbe } from "./lib/activity.ts";
-import { ERROR_PREFIX, piBgPrompt } from "./prompt/pi-bg.ts";
+import { piBgPrompt } from "./prompt/pi-bg.ts";
 import {
 	type BgJob,
 	type BgKind,
 	type BgOrigin,
+	type BgTruncation,
 	KEEP_FINISHED,
 	MAX_RUNNING,
 	findJob,
@@ -80,16 +81,24 @@ import {
 	errorText,
 	listText,
 	promoteText,
-	splitDelivery,
 	startText,
 	statusText,
 } from "./lib/bg/format.ts";
 import { BG_INFO_ENTRY, bgInfoEntryRenderer, type BgInfoEntry } from "./lib/tui/bg-info.ts";
+import { BG_MESSAGE, bgMessageRenderer, type BgMessageDetails } from "./lib/tui/bg-message.ts";
+import {
+	backgroundCallRenderer,
+	backgroundResultRenderer,
+	bgJobCallRenderer,
+	bgJobResultRenderer,
+	promotingRenderResult,
+	type BgJobSnapshot,
+	type BgToolDetails,
+} from "./lib/tui/bg-tools.ts";
 import { type EntryLine } from "./lib/render.ts";
 import { readExtensionSettings } from "./lib/settings.ts";
 import { truncate } from "./lib/text.ts";
 
-const CUSTOM_TYPE = "pi-bg";
 const INFO_TYPE = BG_INFO_ENTRY;
 const SETTINGS_KEY = "pi-bg";
 /** 不配置时前台工具的等待预算：3 分钟。 */
@@ -112,29 +121,6 @@ type ToolOutcome = Awaited<ReturnType<ExtensionToolContext["executeTool"]>>;
 /** 在跑任务额外握着中止句柄；`bg_job kill` 与 `session_shutdown` 都走它。 */
 interface LiveJob extends BgJob {
 	controller: AbortController;
-}
-
-interface BgMessageDetails {
-	id: string;
-	kind: BgKind;
-	label: string;
-	status: BgJob["status"];
-	text: string;
-}
-
-type BgJobSnapshot = {
-	id: string;
-	kind: BgKind;
-	origin: BgOrigin;
-	label: string;
-	status: BgJob["status"];
-	text: string;
-};
-
-interface BgToolDetails {
-	action: "list" | "show" | "kill";
-	error?: string;
-	jobs?: BgJobSnapshot[];
 }
 
 /** 测试缝：让单测替换内置 bash 的构造，不真的起进程。 */
@@ -242,15 +228,18 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		if (closed) return;
 		pi.sendMessage<BgMessageDetails>(
 			{
-				customType: CUSTOM_TYPE,
+				customType: BG_MESSAGE,
 				content: deliveryContent(job),
 				display: true,
 				details: {
 					id: job.id,
 					kind: job.kind,
+					origin: job.origin,
 					label: job.label,
 					status: job.status,
 					text: statusText(job),
+					fullOutputPath: job.fullOutputPath,
+					truncation: job.truncation,
 				},
 			},
 			// 与 Agent 后台模式一致：不打断当前 LLM 调用，工具跑完、下次调用前投递；空闲则立刻起一轮
@@ -290,6 +279,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				job.output = resultText(outcome.result) || job.output;
 				job.exitCode = exitCodeOf(outcome.result);
 				job.fullOutputPath = job.fullOutputPath ?? fullOutputPathOf(outcome.result);
+				job.truncation = job.truncation ?? truncationOf(outcome.result);
 				job.status = outcome.isError ? "failed" : "done";
 			} catch (error) {
 				if (job.status === "killed") return;
@@ -397,6 +387,8 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 
 			const job = newJob(spec.kind, "promote", spec.label, spec.input, startedAt, controller);
 			job.output = resultText(partial) || undefined;
+			job.fullOutputPath = fullOutputPathOf(partial);
+			job.truncation = truncationOf(partial);
 			launch(job, async () => {
 				const value = await runPromise;
 				if ("error" in value) throw value.error;
@@ -483,17 +475,9 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					return startedReply(job);
 				},
 
-				renderCall(args, theme, context) {
-					const input = args as { command?: string };
-					return new Text(
-						theme.fg("toolTitle", theme.bold("bash_bg ")) +
-							theme.fg("muted", previewArg(input.command ?? "", context.expanded, theme)),
-						0,
-						0,
-					);
-				},
+				renderCall: backgroundCallRenderer("bash_bg", "command"),
 
-				renderResult: renderStarted,
+				renderResult: backgroundResultRenderer,
 			});
 		}
 
@@ -517,17 +501,9 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					return startedReply(job);
 				},
 
-				renderCall(args, theme, context) {
-					const input = args as { code?: string };
-					return new Text(
-						theme.fg("toolTitle", theme.bold("codemode_bg ")) +
-							theme.fg("muted", previewArg(input.code ?? "", context.expanded, theme)),
-						0,
-						0,
-					);
-				},
+				renderCall: backgroundCallRenderer("codemode_bg", "code"),
 
-				renderResult: renderStarted,
+				renderResult: backgroundResultRenderer,
 			});
 		}
 
@@ -600,33 +576,9 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				};
 			},
 
-			renderCall(args, theme) {
-				const head = `${theme.fg("toolTitle", theme.bold("bg_job"))} ${theme.fg("muted", args.action)}`;
-				return new Text(args.id ? `${head} ${theme.fg("muted", args.id)}` : head, 0, 0);
-			},
+				renderCall: bgJobCallRenderer,
 
-			renderResult(result, { expanded }, theme) {
-				const details = result.details as BgToolDetails | undefined;
-				if (details?.error) return new Text(theme.fg("error", `${ERROR_PREFIX}${details.error}`), 0, 0);
-				const first = result.content[0];
-				const text = first?.type === "text" ? first.text : "";
-
-				if (details?.action === "list" && (details.jobs?.length ?? 0) > 0 && !expanded) {
-					const shown = details.jobs!.slice(0, 5);
-					const head = theme.fg("muted", `${details.jobs!.length} background job(s):`);
-					const rows = shown.map(
-						(job) =>
-							`${theme.fg("accent", `bg_job ${job.id}`)} ${theme.fg("muted", originLabel(job))} ${theme.fg("dim", job.text)} ${theme.fg("muted", truncate(job.label, 40))}`,
-					);
-					const more =
-						details.jobs!.length > shown.length
-							? `\n${theme.fg("dim", `... ${details.jobs!.length - shown.length} more`)}`
-							: "";
-					return new Text([head, ...rows].join("\n") + more, 0, 0);
-				}
-
-				return new Text(theme.fg("muted", text), 0, 0);
-			},
+				renderResult: bgJobResultRenderer,
 		});
 	}
 
@@ -666,7 +618,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					run: (inner, forward) => base.execute(toolCallId, params, inner, forward, ctx),
 				});
 			},
-			renderResult: promotingRenderResult(base, "bash"),
+			renderResult: promotingRenderResult(base, "bash", promotedRows),
 		});
 	}
 
@@ -686,29 +638,8 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					run: (inner, forward) => backend.execute(toolCallId, params, inner, forward, ctx),
 				});
 			},
-			renderResult: promotingRenderResult(backend, "codemode"),
+			renderResult: promotingRenderResult(backend, "codemode", promotedRows),
 		});
-	}
-
-	/** 非晋升分支完全委托内置渲染；晋升分支保留晋升瞬间的画面并追加一行标记。 */
-	function promotingRenderResult(base: ToolDefinition<any, any, any>, kind: BgKind) {
-		return (result: AgentToolResult<any>, options: ToolRenderResultOptions, theme: Theme, context: any) => {
-			const promoted = (result.details as { promoted?: string } | undefined)?.promoted;
-			if (!promoted) {
-				const component = base.renderResult?.(result, options, theme, context);
-				if (component) return component;
-				const text = result.content[0];
-				return new Text(theme.fg("muted", text?.type === "text" ? text.text : ""), 0, 0);
-			}
-
-			const box = new Container();
-			const partial = promotedRows.get(context.toolCallId);
-			const inner = partial ? base.renderResult?.(partial, { ...options, isPartial: false }, theme, context) : undefined;
-			if (inner) box.addChild(inner);
-			else if (kind === "codemode") box.addChild(new Text(theme.fg("muted", "script still running"), 0, 0));
-			box.addChild(new Text(promotedMarker(theme, promoted), 0, 0));
-			return box;
-		};
 	}
 
 	/**
@@ -719,22 +650,36 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		return nestedCalls.has(toolCallId) || NESTED_ID.test(toolCallId);
 	}
 
-	/** `bg_job show` 的正文：头行、输入字段、可选的全量输出路径、输出。 */
-	function showText(job: LiveJob): string {
+	/** `bg_job show` / `/bg show` 的两段：头行块（id、输入、全文路径、在跑提示）与输出正文。 */
+	function showParts(job: LiveJob): { head: string[]; body: string } {
 		const field = job.kind === "bash" ? "command" : "script";
-		const lines = [piBgPrompt.results.showHead(job.id, originLabel(job), statusText(job))];
+		const head = [piBgPrompt.results.showHead(job.id, originLabel(job), statusText(job))];
 		// 入参的键名是工具自己的（bash 用 command，codemode 用 code），显示的字段名另算
 		const input = job.kind === "bash" ? job.input?.command : job.input?.code;
-		if (typeof input === "string") lines.push(piBgPrompt.results.showInput(field, input));
-		if (job.fullOutputPath) lines.push(piBgPrompt.results.showFullOutput(job.fullOutputPath));
-		lines.push("");
+		if (typeof input === "string") head.push(piBgPrompt.results.showInput(field, input));
+		if (job.fullOutputPath) head.push(piBgPrompt.results.showFullOutput(job.fullOutputPath));
 		const output = job.output && job.output.trim().length > 0 ? job.output : undefined;
-		if (job.status === "running" && output) lines.push(piBgPrompt.results.showOutputSoFar());
-		lines.push(
-			output ??
-				(job.status === "running" ? piBgPrompt.results.showNoOutputYet() : piBgPrompt.results.noOutput()),
-		);
-		return lines.join("\n");
+		const body =
+			output === undefined
+				? job.status === "running"
+					? piBgPrompt.results.showNoOutputYet()
+					: piBgPrompt.results.noOutput()
+				: job.status === "running"
+					? `${piBgPrompt.results.showOutputSoFar()}\n${output}`
+					: output;
+		return { head, body };
+	}
+
+	/** `bg_job show` 的模型可见正文：头行块、空行、输出。 */
+	function showText(job: LiveJob): string {
+		const { head, body } = showParts(job);
+		return [...head, "", body].join("\n");
+	}
+
+	/** `/bg show` 的 entry：头块与输出分开，输出折叠时只留尾部（与 bash 工具卡片一致）。 */
+	function showDetail(job: LiveJob): NonNullable<BgInfoEntry["detail"]> {
+		const { head, body } = showParts(job);
+		return { head: head.map((text) => ({ text, tone: "text" as const })), body };
 	}
 
 	// ─── /bg 命令（人工入口） ───
@@ -777,7 +722,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					notice([{ text: `✗ no background job with id ${target}.`, tone: "error" }]);
 					return;
 				}
-				notice(showText(job).split("\n").map((text) => ({ text, tone: "text" }) as EntryLine));
+				info({ detail: showDetail(job) });
 				return;
 			}
 
@@ -827,28 +772,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 
 	// ─── 完成消息渲染器 ───
 
-	pi.registerMessageRenderer<BgMessageDetails>(CUSTOM_TYPE, (message, _options, theme) => {
-		const details = message.details;
-		const raw =
-			typeof message.content === "string"
-				? message.content
-				: message.content.map((part) => (part.type === "text" ? part.text : "[image]")).join("");
-		const { head, body } = splitDelivery(raw);
-
-		const tone = details?.status === "failed" ? "error" : details?.status === "done" ? "success" : "warning";
-		// 头行由 details 重排：正文里的头行只给模型看，TUI 不重复渲染状态。
-		// 风格与 agent 消息卡片一致：紫色标签，id / 种类 / 标签用灰色，只有状态带颜色。
-		const headline = details
-			? `${theme.fg("toolTitle", theme.bold("bg_job"))} ${theme.fg("muted", details.id)}` +
-				theme.fg("dim", ` · ${details.kind}_bg · ${details.label}`) +
-				theme.fg(tone, ` — ${details.text}`)
-			: theme.fg(tone, head);
-
-		const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
-		box.addChild(new Text(headline, 0, 0));
-		if (body) box.addChild(new Text(body.split("\n").map((line) => theme.fg("muted", line)).join("\n"), 0, 0));
-		return box;
-	});
+	pi.registerMessageRenderer<BgMessageDetails>(BG_MESSAGE, bgMessageRenderer);
 }
 
 // ─── 启用联动 ───
@@ -876,62 +800,17 @@ function hideWhenUnavailable(
 
 // ─── 结果解析 ───
 
-/** 折叠时最多显示的命令行数，以及每行的字符上限。 */
-const ARG_PREVIEW_LINES = 3;
-const ARG_PREVIEW_CHARS = 100;
-
-/**
- * 命令 / 脚本的折叠预览：最多 3 行、每行 100 字符，截断就提示 ctrl+o。
- * 展开时原样返回，换行交给 Text 处理（与内置 codemode 的 renderCall 同一思路）。
- */
-function previewArg(text: string, expanded: boolean, theme: Theme): string {
-	const normalized = text.replace(/\r/g, "").trimEnd();
-	if (expanded) return normalized;
-	const allLines = normalized.split("\n");
-	const shown = allLines.slice(0, ARG_PREVIEW_LINES).map((line) => clipLine(line, ARG_PREVIEW_CHARS));
-	const hiddenLines = allLines.length - shown.length;
-	const clipped = hiddenLines > 0 || shown.some((line, index) => line !== allLines[index]);
-	if (!clipped) return shown.join("\n");
-	const detail = hiddenLines > 0 ? `${hiddenLines} more line${hiddenLines === 1 ? "" : "s"}` : "truncated";
-	return `${shown.join("\n")}\n${theme.fg("dim", `… (${detail}, `)}${keyHint("app.tools.expand", "to expand")}${theme.fg("dim", ")")}`;
-}
-
-/** 按字符截断单行，不压缩空白（命令里的缩进有意义）。 */
-function clipLine(line: string, max: number): string {
-	return line.length <= max ? line : `${line.slice(0, max - 1)}…`;
-}
-
 function snapshot(job: BgJob): BgJobSnapshot {
-	return { id: job.id, kind: job.kind, origin: job.origin, label: job.label, status: job.status, text: statusText(job) };
-}
-
-/**
- * 晋升那一行的末行标记，TUI 专用文案。
- * 用 `promoted` 而不是 `in background`：后者跟 `*_bg` 的启动行（`started in background`）长得一模一样，
- * 分不出是刚起还是被接走的。不写耗时：上一行的渲染已经带了时间，再标一遍是废话。
- */
-function promotedMarker(theme: Theme, id: string): string {
-	return `${theme.fg("muted", "→ ")}${theme.fg("accent", `bg_job ${id}`)}${theme.fg("muted", " promoted")}`;
-}
-
-/** bash_bg / codemode_bg 共用的结果渲染：只显示 id，正文在完成消息里。 */
-function renderStarted(
-	result: AgentToolResult<BgToolDetails | undefined>,
-	_options: ToolRenderResultOptions,
-	theme: Theme,
-): Text {
-	const details = result.details;
-	if (details?.error) return new Text(theme.fg("error", `${ERROR_PREFIX}${details.error}`), 0, 0);
-	const job = details?.jobs?.[0];
-	const first = result.content[0];
-	const text = first?.type === "text" ? first.text : "";
-	return new Text(
-		job
-			? `${theme.fg("accent", `bg_job ${job.id}`)} ${theme.fg("muted", "started in background")}`
-			: theme.fg("muted", text),
-		0,
-		0,
-	);
+	return {
+		id: job.id,
+		kind: job.kind,
+		origin: job.origin,
+		label: job.label,
+		status: job.status,
+		text: statusText(job),
+		fullOutputPath: job.fullOutputPath,
+		truncation: job.truncation,
+	};
 }
 
 function resultText(result: AgentToolResult<any> | undefined): string {
@@ -949,9 +828,25 @@ function exitCodeOf(result: AgentToolResult<any>): number | undefined {
 	return typeof value === "number" ? value : undefined;
 }
 
-function fullOutputPathOf(result: AgentToolResult<any>): string | undefined {
-	const details = result.details as { fullOutputPath?: unknown } | undefined;
+function fullOutputPathOf(result: AgentToolResult<any> | undefined): string | undefined {
+	const details = result?.details as { fullOutputPath?: unknown } | undefined;
 	return typeof details?.fullOutputPath === "string" ? details.fullOutputPath : undefined;
+}
+
+/** 内置工具 reported 的尾部截断信息；只留 TUI 画警告行需要的字段。 */
+function truncationOf(result: AgentToolResult<any> | undefined): BgTruncation | undefined {
+	const raw = (result?.details as { truncation?: unknown } | undefined)?.truncation as
+		| { truncated?: unknown; outputLines?: unknown; totalLines?: unknown; truncatedBy?: unknown; maxBytes?: unknown }
+		| undefined;
+	if (!raw || raw.truncated !== true) return undefined;
+	if (typeof raw.outputLines !== "number" || typeof raw.totalLines !== "number") return undefined;
+	const by = raw.truncatedBy === "bytes" ? "bytes" : raw.truncatedBy === "lines" ? "lines" : null;
+	return {
+		outputLines: raw.outputLines,
+		totalLines: raw.totalLines,
+		truncatedBy: by,
+		maxBytes: typeof raw.maxBytes === "number" ? raw.maxBytes : 50 * 1024,
+	};
 }
 
 function errorMessage(error: unknown): string {

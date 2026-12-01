@@ -11,12 +11,15 @@
 | 文件 | 展示位置 |
 |---|---|
 | `lib/tui/agent-message.ts` | transcript 里的自定义消息卡片（`pi.sendMessage` + `registerMessageRenderer`） |
+| `lib/tui/bg-message.ts` | pi-bg 的完成消息卡片（`pi.sendMessage` + `registerMessageRenderer`） |
+| `lib/tui/bg-tools.ts` | `bash_bg` / `codemode_bg` / `bg_job` 的调用行与结果行（`renderCall` / `renderResult`） |
+| `lib/tui/visual-tail.ts` | 尾部预览组件：与内置 bash 工具结果同款的折叠（最后 5 个视觉行 + 展开提示） |
 | `lib/tui/agent-job.ts` | `agent_job` 的工具调用行（`renderCall`） |
 | `lib/tui/progress.ts` | `progress` 的工具行：调用行与结果行（`renderCall` / `renderResult`） |
 | `lib/tui/progress-widget.ts` | `progress` 的进展行（`ctx.ui.setWidget`，编辑器上方） |
 | `lib/tui/progress-history.ts` | `/progress` 的结果卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/agent-tree.ts` | `/agent list` 的树卡片（`pi.appendEntry` + `registerEntryRenderer`） |
-| `lib/tui/bg-info.ts` | `/bg` 的后台任务卡片（`pi.appendEntry` + `registerEntryRenderer`） |
+| `lib/tui/bg-info.ts` | `/bg` 与 `/bg show` 的后台任务卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/note.ts` | transcript 里的单行备注（entry 渲染器） |
 
 扩展文件（`extensions/pi-*.ts`）只做三件事：**注册渲染器、收集数据、把数据交给 tui 模块**。扩展文件里不应该出现 `new Box(`、`new Text(`、`truncateToWidth(`、`visibleWidth(`；出现了就说明该搬进 `lib/tui/`。

@@ -29,6 +29,20 @@ export interface BgJob {
 	output?: string;
 	/** 输出被截断时，全量输出的临时文件 */
 	fullOutputPath?: string;
+	/** 内置工具报告的截断信息；TUI 用来画与 bash 同款的警告行 */
+	truncation?: BgTruncation;
+}
+
+/** 内置工具（pi 的 TruncationResult）里 TUI 需要的几个字段。 */
+export interface BgTruncation {
+	/** 实际展示的行数 */
+	outputLines: number;
+	/** 截断前的总行数 */
+	totalLines: number;
+	/** 按行还是按字节截断 */
+	truncatedBy: "lines" | "bytes" | null;
+	/** 字节上限 */
+	maxBytes: number;
 }
 
 /**

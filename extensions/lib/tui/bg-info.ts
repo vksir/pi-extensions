@@ -26,11 +26,25 @@
  * （running → accent，done → success，failed → error，killed → warning），命令正文 muted。
  *
  * 同一 entry 也承载 `/bg` 的零散提示行（`lines`，缺 id、已终止之类），那时退回单行 Box 排版。
+ *
+ * `/bg show <id>` 走第三种排版（`detail`）：头块（id / 命令 / 全文路径）照原样画，正文与 builtin bash
+ * 工具结果一样只留最后 5 个视觉行，展开（ctrl+o）显示全文：
+ *
+ *   bg_job 8f21c0aa — bash_bg · done · exit 0 · 12.4s
+ *   command: seq 1 120
+ *
+ *   ... (115 earlier lines, ctrl+o to expand)
+ *   116
+ *   117
+ *   118
+ *   119
+ *   120
  */
 
-import type { EntryRenderer, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { EntryRenderer, KeybindingHints, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Spacer, Text, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { renderLineBox, type EntryLine } from "../render.ts";
+import { VisualTailPreview } from "./visual-tail.ts";
 
 /** `/bg` 卡片的 customType。 */
 export const BG_INFO_ENTRY = "pi-bg-info";
@@ -53,12 +67,17 @@ export interface BgInfoJob {
 export interface BgInfoEntry {
 	jobs?: BgInfoJob[];
 	lines?: EntryLine[];
+	/** `/bg show <id>` 的正文：头块与输出分开，输出折叠时只留尾部。 */
+	detail?: { head: EntryLine[]; body: string };
 	/** `true` 时不截断已完成任务（`/bg all`）。 */
 	all?: boolean;
 }
 
 /** 卡片里最多展示的已完成任务数；更早的只在末尾留一行计数，`/bg all` 才全量展开。 */
 const FINISHED_SHOWN = 5;
+
+/** `/bg show` 折叠时保留的最后视觉行数；与内置 bash 工具结果卡片一致。 */
+const DETAIL_PREVIEW_LINES = 5;
 
 /** 状态 → 主题色与前置符号。 */
 const STATUS_STYLE: Record<BgInfoJob["status"], { tone: ThemeColor; mark: string }> = {
@@ -69,11 +88,42 @@ const STATUS_STYLE: Record<BgInfoJob["status"], { tone: ThemeColor; mark: string
 };
 
 /** 渲染器本体；扩展用 `pi.registerEntryRenderer(BG_INFO_ENTRY, bgInfoEntryRenderer)` 挂上。 */
-export const bgInfoEntryRenderer: EntryRenderer<BgInfoEntry> = (entry, _options, theme) => {
+export const bgInfoEntryRenderer: EntryRenderer<BgInfoEntry> = (entry, options, theme) => {
 	const data = entry.data;
+	if (data?.detail) return detailBox(data.detail, options.expanded, theme, options);
 	if (!data?.jobs) return renderLineBox(theme, data?.lines ?? []);
 	return jobListBox(data.jobs, theme, data.all === true);
 };
+
+/** `/bg show`：头块原样，正文与 bash 工具结果一样只留尾部。 */
+function detailBox(
+	detail: NonNullable<BgInfoEntry["detail"]>,
+	expanded: boolean,
+	theme: Theme,
+	options: KeybindingHints,
+): Box {
+	const box = new Box(1, 1);
+	for (const line of detail.head) {
+		box.addChild(new Text(line.tone ? theme.fg(line.tone, line.text) : line.text, 0, 0));
+	}
+	if (!detail.body) return box;
+	box.addChild(new Spacer(1));
+	const styled = paintLines(theme, "muted", detail.body);
+	if (expanded) {
+		box.addChild(new Text(styled, 0, 0));
+		return box;
+	}
+	const hint = options.keyHint("app.tools.expand", "to expand");
+	box.addChild(
+		new VisualTailPreview({
+			text: styled,
+			maxLines: DETAIL_PREVIEW_LINES,
+			hint: (hidden) =>
+				`${theme.fg("muted", `... (${hidden} earlier line${hidden === 1 ? "" : "s"},`)} ${hint}${theme.fg("muted", ")")}`,
+		}),
+	);
+	return box;
+}
 
 function jobListBox(jobs: readonly BgInfoJob[], theme: Theme, all: boolean): Box {
 	const { visible, hidden } = visibleJobs(jobs, all);
