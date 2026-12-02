@@ -142,13 +142,33 @@ test("herdr app：注册 /btw；旧 herdr：注册 /btw", async () => {
 
 // ---- 参数校验 ----
 
-test("空消息（含纯空白）：提示用法，不发任何 CLI 调用", async () => {
+test("空消息（含纯空白）：不报错，直接 fork 新会话且不递交消息", async () => {
 	await withSetup({ variant: "app" }, async (s) => {
 		await s.run("btw", "   ");
-		assert.equal(s.notifies.length, 1);
-		assert.equal(s.notifies[0]!.type, "warning");
-		assert.match(s.notifies[0]!.message, /用法/);
-		assert.deepEqual(s.execCalls(), []);
+		const calls = s.execCalls();
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.command, "herdr-app");
+		assert.deepEqual(calls[0]!.args.slice(0, 2), ["do", "tab.new"]);
+		const argv = JSON.parse(calls[0]!.args[calls[0]!.args.indexOf("--argv") + 1]!);
+		assert.deepEqual(argv, ["pi", "--fork", "/tmp/sess/current.json"]);
+		assert.equal(s.notifies[0]!.type, "info");
+		assert.match(s.notifies[0]!.message, /未带消息/);
+	});
+});
+
+test("空消息（旧 herdr）：只建标签与跑起 pi，不轮询不投递", async () => {
+	await withSetup({ variant: "legacy" }, async (s) => {
+		s.scriptExec([{ stdout: '{"result":{"root_pane":{"pane_id":"w1:p1"}}}' }, {}]);
+		await s.run("btw", "");
+		const calls = s.execCalls();
+		assert.deepEqual(
+			calls.map((c) => c.args.slice(0, 3)),
+			[
+				["tab", "create", "--cwd"],
+				["pane", "run", "w1:p1"],
+			],
+		);
+		assert.equal(s.notifies[0]!.type, "info");
 	});
 });
 

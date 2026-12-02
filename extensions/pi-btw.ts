@@ -31,13 +31,10 @@ export default function (pi: ExtensionAPI) {
 	const launcher = createTabLauncher((command, args) => pi.exec(command, args));
 	if (!launcher) return; // 防御：inHerdrEnv 为真时 launcher 必在
 	pi.registerCommand("btw", {
-		description: "顺带分派：新开标签 fork 当前会话启动 pi 并递交消息。/btw <消息>",
+		description: "顺带分派：新开标签 fork 当前会话启动 pi，可带首条消息。/btw [消息]",
 		handler: async (args, ctx) => {
-			const message = args.trim();
-			if (!message) {
-				ctx.ui.notify("用法：/btw <消息> —— 新开一个标签，fork 当前会话启动 pi 并递交该消息", "warning");
-				return;
-			}
+			// 无内容 = 只 fork 并启动新会话，不递交消息（当前会话不受影响）。
+			const message = args.trim() || undefined;
 			const forkSession = ctx.sessionManager.getSessionFile();
 			if (!forkSession) {
 				ctx.ui.notify("✗ 当前会话没有 session 文件（如以 --no-session 启动），无法 fork", "error");
@@ -61,7 +58,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			try {
 				await launcher.launch({ message, forkSession: forkTarget, cwd: process.cwd() });
-				ctx.ui.notify(`✓ 已在新标签 fork 当前会话启动 pi${boundaryNote}`, "info");
+				const modeNote = message === undefined ? "（未带消息）" : "";
+				ctx.ui.notify(`✓ 已在新标签 fork 当前会话启动 pi${modeNote}${boundaryNote}`, "info");
 			} catch (error) {
 				ctx.ui.notify(`✗ /btw 失败：${errorMessage(error)}`, "error");
 			}

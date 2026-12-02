@@ -94,12 +94,12 @@ function failureDetail(result: { stdout: string; stderr?: string }): string {
 
 /**
  * 新标签启动参数。message 是交给新 pi 的首条消息，随启动 argv 递交（经
- * `--` 停止选项解析，pi 就绪瞬间即处理）。不指定标签名：标签沿用 herdr
- * 的默认命名（编号）。
+ * `--` 停止选项解析，pi 就绪瞬间即处理）；不给 message 时只启动 pi，
+ * 停在待输入状态。不指定标签名：标签沿用 herdr 的默认命名（编号）。
  */
 export interface TabLaunchOptions {
-	/** 新 pi 启动后收到的首条消息。 */
-	message: string;
+	/** 新 pi 启动后收到的首条消息；缺省则只启动，不递交任何消息。 */
+	message?: string;
 	/** fork 进新 pi 的会话文件；给出时新 pi 以 `--fork <file>` 启动。 */
 	forkSession?: string;
 	/** 新 pi 的工作目录；缺省取进程当前目录。 */
@@ -108,7 +108,7 @@ export interface TabLaunchOptions {
 
 /** 新标签启动操作。 */
 export interface TabLauncher {
-	/** 在新标签里启动 pi 并递交首条消息；失败原样抛给调用方处置。 */
+	/** 在新标签里启动 pi，有消息时一并递交；失败原样抛给调用方处置。 */
 	launch(options: TabLaunchOptions): Promise<void>;
 }
 
@@ -136,11 +136,12 @@ function createAppTabLauncher(exec: Exec): TabLauncher {
 
 /**
  * pi 的启动 argv：fork 参数与首条消息（经 `--` 停止选项解析，消息可以
- * 以 `-` 开头）一起进 argv，pi 就绪瞬间即处理首条消息。
+ * 以 `-` 开头）一起进 argv，pi 就绪瞬间即处理首条消息。无消息时连 `--`
+ * 一起省掉，只启动一个待输入的 pi。
  */
-function piArgv(message: string, forkSession: string | undefined): string {
+function piArgv(message: string | undefined, forkSession: string | undefined): string {
 	const argv = forkSession ? ["pi", "--fork", forkSession] : ["pi"];
-	return JSON.stringify([...argv, "--", message]);
+	return JSON.stringify(message === undefined ? argv : [...argv, "--", message]);
 }
 
 /** herdr app 的 `do` 失败时 stdout 是 `{"error": "..."}`，优先取出 error 字段。 */
@@ -219,6 +220,7 @@ async function waitLegacyIdle(
  * 的启动参数：pane run 是把命令逐字敲进 shell，用户消息绝不能在这里）、
  * 轮询等 herdr 识别 pi 就绪、`pane send-text` + `send-keys enter` 逐字
  * 投递消息。全程不注册命名 agent（`agent start` 强制命名，弃用）。
+ * 没有消息时省掉就绪轮询与投递：只建标签、跑起 pi 即可。
  */
 function createLegacyTabLauncher(exec: Exec, options?: LauncherOptions): TabLauncher {
 	const pollMs = options?.pollMs ?? LEGACY_POLL_MS;
@@ -239,6 +241,7 @@ function createLegacyTabLauncher(exec: Exec, options?: LauncherOptions): TabLaun
 			if (launched.code !== 0) {
 				throw new Error(`herdr pane run 失败（code ${launched.code}）${failureDetail(launched)}`);
 			}
+			if (message === undefined) return; // 无需投递：pi 起来待输入即可
 			await waitLegacyIdle(exec, command, pane, pollMs, readyTimeoutMs);
 			const typed = await exec(command, ["pane", "send-text", pane, message]);
 			if (typed.code !== 0) {

@@ -234,6 +234,28 @@ test("launcher（herdr app）：无 forkSession 时 argv 只有 pi -- message，
 	});
 });
 
+test("launcher（herdr app）：不带 message 时 argv 只有 pi --fork，无 `--` 分隔符", async () => {
+	await withEnv({ HC_TERMINAL_ID: "t1" }, async () => {
+		const { exec, calls } = scriptedExec([{}]);
+		await createTabLauncher(exec)!.launch({ forkSession: FORK_FILE, cwd: "/work/repo" });
+		assert.equal(calls[0]!.args[calls[0]!.args.indexOf("--argv") + 1], JSON.stringify(["pi", "--fork", FORK_FILE]));
+	});
+});
+
+test("launcher（旧 herdr）：不带 message 时只建标签、跑起 pi，不轮询不投递", async () => {
+	await withEnv({ HERDR_ENV: "1", HERDR_BIN_PATH: "herdr-stub" }, async () => {
+		const { exec, calls } = scriptedExec([
+			{ stdout: '{"result":{"root_pane":{"pane_id":"wF:p2"}}}' },
+			{},
+		]);
+		await createTabLauncher(exec, { pollMs: 1, readyTimeoutMs: 30 })!.launch({ forkSession: FORK_FILE, cwd: "/work/repo" });
+		assert.deepEqual(calls.map((c) => c.args.slice(0, 2)), [
+			["tab", "create"],
+			["pane", "run"],
+		]);
+	});
+});
+
 test("launcher（herdr app）：tab.new 失败时抛错并优先取 {\"error\"} 字段", async () => {
 	await withEnv({ HC_TERMINAL_ID: "t1" }, async () => {
 		const { exec, calls } = scriptedExec([{ code: 1, stdout: '{"error":"no window"}' }]);
