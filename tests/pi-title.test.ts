@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { fitTitle, sanitizeTitle } from "../extensions/lib/auto-name.ts";
+import { ACTIVITY_CHANNELS } from "../extensions/lib/activity.ts";
 import { piTitlePrompt } from "../extensions/prompt/pi-title.ts";
 
 type Handler = (event: unknown, ctx: FakeCtx) => unknown;
@@ -65,9 +66,16 @@ interface SetupOptions {
 	subAgent?: boolean;
 }
 
+interface FakeEvents {
+	emit: (channel: string, data: unknown) => void;
+	on: (channel: string, handler: (data: unknown) => void) => () => void;
+}
+
 interface Setup {
 	/** 触发已注册事件 */
 	fire: (event: string, event_: unknown, ctx?: FakeCtx) => unknown;
+	/** 发布 ActivityState 来源事件 */
+	events: FakeEvents;
 	/** 等待模型调用、更名队列与 exec 记录全部消化完 */
 	settle: () => Promise<void>;
 	/** 返回队列消化后新发出的 herdr CLI 调用（取后即清） */
@@ -121,12 +129,29 @@ async function setup(options: SetupOptions = {}): Promise<Setup> {
 		for (const k of envKeys) delete process.env[k];
 	}
 
-	const handlers = new Map<string, Handler>();
+	const handlers = new Map<string, Handler[]>();
+	const eventHandlers = new Map<string, Set<(data: unknown) => void>>();
+	const events: FakeEvents = {
+		emit(channel, data) {
+			for (const handler of eventHandlers.get(channel) ?? []) handler(data);
+		},
+		on(channel, handler) {
+			const set = eventHandlers.get(channel) ?? new Set();
+			eventHandlers.set(channel, set);
+			set.add(handler);
+			return () => set.delete(handler);
+		},
+	};
 	const execs: { command: string; args: string[] }[] = [];
 	const calls: ModelCall[] = [];
 	const model = "model" in options ? options.model : { provider: "main", id: "big" };
 	const pi = {
-		on: (event: string, handler: Handler) => { handlers.set(event, handler); },
+		on: (event: string, handler: Handler) => {
+			const list = handlers.get(event) ?? [];
+			handlers.set(event, [...list, handler]);
+			return () => handlers.set(event, (handlers.get(event) ?? []).filter((entry) => entry !== handler));
+		},
+		events,
 		getSettings: () => options.settings ?? AUTO_NAME_ON,
 		exec: async (command: string, args: string[]) => {
 			execs.push({ command, args });
@@ -167,7 +192,12 @@ async function setup(options: SetupOptions = {}): Promise<Setup> {
 	};
 
 	return {
-		fire: (event, event_, eventCtx) => handlers.get(event)?.(event_, eventCtx ?? ctx),
+		fire: (event, event_, eventCtx) => {
+			let last: unknown;
+			for (const handler of handlers.get(event) ?? []) last = handler(event_, eventCtx ?? ctx);
+			return last;
+		},
+		events,
 		settle,
 		execCalls: async () => {
 			await settle();
@@ -268,7 +298,7 @@ test("herdr app：子 agent 会话更名不得触碰主 tab", async () => {
 test("旧 herdr：子 agent 会话更名不得触碰主标签", async () => {
 	const s = await setup({ variant: "legacy" });
 	try {
-		// pi-subagents 在 bindExtensions 前派生更名，此时 ctx.mode 还是 undefined；
+		// 进程内子会话在 bindExtensions 前派生更名，此时 ctx.mode 还是 undefined；
 		// bindExtensions 未传 mode 时则是 "print"。两者都必须被忽略。
 		s.fire("session_info_changed", { type: "session_info_changed", name: "explore#a1b2c3d4" }, { ...s.ctx, mode: undefined });
 		assert.deepEqual(await s.execCalls(), []);
@@ -346,6 +376,65 @@ test("普通终端：主会话 agent 运行时播放标题动画并恢复原标�
 		assert.equal(s.titles.length, 1); // start() 立即 tick 一帧
 
 		s.fire("agent_settled", { type: "agent_settled" });
+		assert.equal(s.titles.at(-1), "π - sess - " + process.cwd().split(/[\\/]/).at(-1));
+	} finally {
+		shutdown(s);
+	}
+});
+
+test("普通终端：bg 任务让标题继续转，结束后恢复", async () => {
+	const s = await setup();
+	try {
+		s.fire("session_start", { type: "session_start", reason: "startup" });
+		assert.equal(s.titles.length, 0); // session_start 不写标题
+
+		s.events.emit(ACTIVITY_CHANNELS.bg, { running: 1, services: 0 });
+		assert.equal(s.titles.length, 1); // 立即 tick 一帧
+		assert.ok(s.titles[0] === "⠂" || s.titles[0] === "⠐");
+
+		s.events.emit(ACTIVITY_CHANNELS.bg, { running: 0, services: 0 });
+		assert.equal(s.titles.at(-1), "π - sess - " + process.cwd().split(/[\\/]/).at(-1));
+	} finally {
+		shutdown(s);
+	}
+});
+
+test("普通终端：service / 未来 cron 不启动标题动画", async () => {
+	const s = await setup();
+	try {
+		s.fire("session_start", { type: "session_start", reason: "startup" });
+		s.events.emit(ACTIVITY_CHANNELS.bg, { running: 0, services: 1 });
+		s.events.emit(ACTIVITY_CHANNELS.cron, { pending: 0, scheduled: 1 });
+		assert.deepEqual(s.titles, []);
+	} finally {
+		shutdown(s);
+	}
+});
+
+test("普通终端：cron pending 启动标题动画，投递后恢复", async () => {
+	const s = await setup();
+	try {
+		s.fire("session_start", { type: "session_start", reason: "startup" });
+		s.events.emit(ACTIVITY_CHANNELS.cron, { pending: 1, scheduled: 1 });
+		assert.equal(s.titles.length, 1);
+
+		s.events.emit(ACTIVITY_CHANNELS.cron, { pending: 0, scheduled: 1 });
+		assert.equal(s.titles.at(-1), "π - sess - " + process.cwd().split(/[\\/]/).at(-1));
+	} finally {
+		shutdown(s);
+	}
+});
+
+test("普通终端：working 子代理启动动画，idle 子代理不启动", async () => {
+	const s = await setup();
+	try {
+		s.fire("session_start", { type: "session_start", reason: "startup" });
+		s.events.emit(ACTIVITY_CHANNELS.children, { working: 0, live: 1 });
+		assert.deepEqual(s.titles, []);
+
+		s.events.emit(ACTIVITY_CHANNELS.children, { working: 1, live: 1 });
+		assert.equal(s.titles.length, 1);
+		s.events.emit(ACTIVITY_CHANNELS.children, { working: 0, live: 1 });
 		assert.equal(s.titles.at(-1), "π - sess - " + process.cwd().split(/[\\/]/).at(-1));
 	} finally {
 		shutdown(s);

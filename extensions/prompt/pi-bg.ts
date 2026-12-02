@@ -15,13 +15,18 @@ export const piBgPrompt = {
 		bashBg: {
 			// 常驻·工具声明。description 与内置 bash 的语义无关，独立成句。
 			description:
-				"Run a bash command in the background. Returns immediately; the command's output arrives as a message when it finishes.",
-			// 常驻·工具声明。参数直接复用内置 bash 的 schema，这里不出现。
+				"Run a bash command in the background. Returns immediately; output arrives as a message when it finishes. Tasks are stopped after 1 hour; set service: true only for long-lived servers.",
+			// 常驻·工具声明。参数复用内置 bash 的 schema，另加 service。
 		},
 		codemodeBg: {
 			// 常驻·工具声明。
 			description:
-				"Run a codemode script in the background. Returns immediately; the script's result arrives as a message when it finishes.",
+				"Run a codemode script in the background. Returns immediately; the result arrives as a message when it finishes. Tasks are stopped after 1 hour; set service: true only for long-lived servers.",
+		},
+		service: {
+			// 常驻·工具声明。两个后台工具共用的参数说明。
+			description:
+				"Run as a long-lived service: no 1-hour cap and not counted as working. Use only for servers or watchers that should keep running.",
 		},
 		bgOps: {
 			// 常驻·工具声明。只讲工具是什么；动作语义在 action 的枚举描述里。
@@ -63,6 +68,9 @@ export const piBgPrompt = {
 				const nouns = bash && codemode ? "commands or scripts" : bash ? "commands" : "scripts";
 				return `Use ${tools} for ${nouns} that may take over ${threshold}.`;
 			},
+			// 常驻·系统提示词：service 只用于常驻服务，不参与 working，也没有 1 小时上限。
+			service:
+				"Use service: true only for long-lived servers or watchers. Service jobs have no 1-hour cap and do not count as working.",
 			// 常驻·系统提示词：禁止对 bg_ops 干等（含晋升出来的任务）；输出自动回传，没别的活就结束回合。
 			bgOpsWait:
 				"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
@@ -94,6 +102,10 @@ export const piBgPrompt = {
 			const noun = count === 1 ? "call" : "calls";
 			return current ? `${count} ${noun} so far, current: ${current}` : `${count} ${noun} so far`;
 		},
+
+		/** 每次调用。任务超过 1 小时硬上限被中止；service 不受影响。 */
+		hardTimeout: () =>
+			"Stopped after the 1-hour background task limit. Use service: true only for a long-lived server.",
 
 		/** 每次调用。`kill` 成功。 */
 		killed: (id: string) => `bg_ops ${id} killed.`,

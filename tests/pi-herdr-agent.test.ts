@@ -10,7 +10,7 @@ import {
 	stripHcTransport,
 	validateAgentName,
 } from "../extensions/lib/agent-protocol.ts";
-import { hasBusyActivity, registerBusyProbe } from "../extensions/lib/activity.ts";
+import { ACTIVITY_CHANNELS } from "../extensions/lib/activity.ts";
 import {
 	buildRows,
 	currentTree,
@@ -21,7 +21,6 @@ import {
 	normalizeDestroyTime,
 	parseDestroyTime,
 	readSessionFacts,
-	rewriteDoneStatus,
 	rootIdOf,
 	splitDraftFromEnvelope,
 	workStateOf,
@@ -73,6 +72,10 @@ interface FakePi {
 	sendUserMessage: (content: unknown) => void;
 	sendMessage: (message: any, options?: unknown) => void;
 	emit: (event: string, ...args: unknown[]) => Promise<unknown>;
+	events: {
+		emit: (channel: string, data: unknown) => void;
+		on: (channel: string, handler: (data: unknown) => void) => () => void;
+	};
 }
 
 function createFakePi(): FakePi {
@@ -86,6 +89,18 @@ function createFakePi(): FakePi {
 	const settings: { steeringMode?: "all" | "one-at-a-time"; followUpMode?: "all" | "one-at-a-time" } = {
 		steeringMode: "all",
 	};
+	const eventHandlers = new Map<string, Set<(data: unknown) => void>>();
+	const events = {
+		emit(channel: string, data: unknown) {
+			for (const handler of eventHandlers.get(channel) ?? []) handler(data);
+		},
+		on(channel: string, handler: (data: unknown) => void) {
+			const set = eventHandlers.get(channel) ?? new Set();
+			eventHandlers.set(channel, set);
+			set.add(handler);
+			return () => set.delete(handler);
+		},
+	};
 	return {
 		tools,
 		handlers,
@@ -95,6 +110,7 @@ function createFakePi(): FakePi {
 		messages,
 		messageRenderers,
 		settings,
+		events,
 		getSettings: () => settings,
 		registerTool(definition) {
 			tools.set(definition.name, definition);
@@ -346,11 +362,27 @@ function noticeBodies(pi: FakePi): string[] {
 		.map((envelope) => String(envelope?.body ?? ""));
 }
 
-/** 走一次 `agent_ops send`，记一笔「等它回信」。 */
-async function sendTo(pi: FakePi, id: string, message = "hi"): Promise<void> {
+/** 走一次 `agent_ops send`，默认发 ask。 */
+async function sendTo(
+	pi: FakePi,
+	id: string,
+	message = "hi",
+	type?: "ask" | "send" | "reply",
+): Promise<void> {
 	await pi.tools
 		.get("agent_ops")!
-		.execute("call", { action: "send", id, message }, undefined, undefined, context());
+		.execute(
+			"call",
+			{ action: "send", id, message, ...(type ? { type } : {}) },
+			undefined,
+			undefined,
+			context(),
+		);
+}
+
+/** `agent_before_settle` 事件的最小形状：只用到 entries。 */
+function settleBoundary(entries: unknown[] = []): unknown {
+	return { type: "agent_before_settle", entries, continue: false, outcome: "completed", context: {} };
 }
 
 /** 带一个言辞未定的子终端：地址 t10、id aaaa、父是自己。 */
@@ -439,13 +471,13 @@ test("agent launches pi with identity env, labels and the source line", async ()
 	assert.equal(send.caller, "t4m");
 	const envelope = parseAgentEnvelope(String(send.text));
 	assert.equal(envelope?.from, "t4m");
-	assert.equal(envelope?.type, "task");
+	assert.equal(envelope?.type, "ask");
 	assert.equal(envelope?.name, undefined); // 根没有注入的名字，会话也未命名
 	assert.equal(envelope?.body, "do the thing");
 	assert.ok(text.includes(id));
 });
 
-test("task messages carry the note; reply messages do not", async () => {
+test("ask messages carry the note; send and reply messages do not", async () => {
 	const hc = new FakeHc();
 	hc.terminals = [terminal({ address: "t10", name: "kid", labels: { "pi.agent": "aaaa" } })];
 	const { pi } = await setup({ hc });
@@ -456,7 +488,7 @@ test("task messages carry the note; reply messages do not", async () => {
 	assert.equal(
 		sent,
 		[
-			'<agent_message from="t4m" type="task">',
+			'<agent_message from="t4m" type="ask">',
 			"  <content>",
 			"    x",
 			"  </content>",
@@ -511,6 +543,31 @@ test("agent messages render as a card, collapsed when long", async () => {
 	const expanded = render(true);
 	assert.equal(expanded.filter((line) => /^line \d+$/.test(line)).length, 8);
 	assert.ok(!expanded.some((line) => line.includes("more lines")));
+});
+
+test("reply reminder renders in the transcript", async () => {
+	const { pi } = await setup();
+	const renderer = pi.messageRenderers.get("agent-reply-reminder");
+	assert.ok(renderer);
+
+	const theme = {
+		fg: (_token: string, text: string) => text,
+		bg: (_token: string, text: string) => text,
+		bold: (text: string) => text,
+	};
+	const card = renderer!(
+		{
+			customType: "agent-reply-reminder",
+			content: "You still owe a reply to asker (aaaa). Use agent_ops send with type=\"reply\" now.",
+			display: true,
+		},
+		{ expanded: false, outputPad: 0, keyHint: () => "" },
+		theme,
+	);
+	assert.ok(card);
+	const lines = card.render(80).map((line) => line.trim());
+	assert.ok(lines.some((line) => line.includes("reply_reminder")));
+	assert.ok(lines.some((line) => line.includes("asker (aaaa)")));
 });
 
 test("agent message card expands on left click, and ctrl+o overrides it", async () => {
@@ -723,7 +780,7 @@ test("send never checks the target's status", async () => {
 	assert.equal(send.if, undefined); // 不再带状态前置条件
 	const envelope = parseAgentEnvelope(String(send.text));
 	assert.equal(envelope?.body, "hi");
-	assert.equal(envelope?.type, "task"); // 没给 type：按 task
+	assert.equal(envelope?.type, "ask"); // 没给 type：按 ask
 	assert.match(String(send.text), /<note>/);
 });
 
@@ -810,7 +867,7 @@ test("every inbound agent message is passed through, busy or idle", async () => 
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
 
 	// 空闲：原文被吞掉，转成自定义消息（triggerTurn 起一轮）。
-	const first = formatAgentEnvelope({ from: "aaaa", body: "task A" });
+	const first = formatAgentEnvelope({ from: "aaaa", type: "send", body: "note A" });
 	assert.deepEqual(await pi.emit("input", { type: "input", text: first }), { action: "handled" });
 	assert.equal(pi.messages.length, 1);
 	assert.equal(pi.messages[0].message.content, first);
@@ -864,11 +921,11 @@ test("a message arriving while the previous round is settling is still passed th
 	];
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
 
-	await pi.emit("input", { type: "input", text: formatAgentEnvelope({ from: "aaaa", body: "task A" }) });
+	await pi.emit("input", { type: "input", text: formatAgentEnvelope({ from: "aaaa", type: "send", body: "note A" }) });
 	await pi.emit("agent_start");
 
 	const settled = pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
-	const arrivingText = formatAgentEnvelope({ from: "bbbb", body: "task B" });
+	const arrivingText = formatAgentEnvelope({ from: "bbbb", type: "send", body: "note B" });
 	const arriving = await pi.emit("input", { type: "input", text: arrivingText });
 	assert.deepEqual(arriving, { action: "handled" });
 
@@ -877,15 +934,15 @@ test("a message arriving while the previous round is settling is still passed th
 	assert.deepEqual(pi.userMessages, []);
 });
 
-test("settling never messages anyone on its own: replies only happen through send", async () => {
+test("a send without a debt never messages anyone on settle", async () => {
 	const hc = new FakeHc();
 	hc.terminals = [terminal({ address: "t7", labels: { "pi.agent": "aaaa" } })];
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "1" } });
 
-	await pi.emit("input", { type: "input", text: formatAgentEnvelope({ from: "aaaa", body: "q" }) });
+	await pi.emit("input", { type: "input", text: formatAgentEnvelope({ from: "aaaa", type: "send", body: "q" }) });
 	await pi.emit("agent_start");
 	await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
-	await pi.emit("input", { type: "input", text: formatAgentEnvelope({ from: "aaaa", body: "q2" }) });
+	await pi.emit("input", { type: "input", text: formatAgentEnvelope({ from: "aaaa", type: "send", body: "q2" }) });
 	await pi.emit("agent_start");
 	await pi.emit("agent_settled", { type: "agent_settled", aborted: true }, context());
 	assert.equal(hc.callsOf("send").length, 0);
@@ -903,162 +960,145 @@ test("settling never messages anyone on its own: replies only happen through sen
 	assert.equal(envelope?.body, "the answer");
 });
 
-test("an ask without a reply is reported once the target's whole subtree is gone", async () => {
-	const hc = new FakeHc();
+test("an ask is reported when the target exits without replying", async () => {
+	const hc = new FakeHc({ events: true });
+	hc.terminals = withChild();
+	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await sendTo(pi, "aaaa");
+	await new Promise((resolve) => setImmediate(resolve));
+
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
-		terminal({ address: "t10", name: "kid", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
+		terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m", state: "finished" }),
 	];
-	const scheduler = manualSchedule();
-	const { pi } = await setup({ hc, schedule: scheduler.schedule });
+	hc.emit("finished", "t10");
+	await new Promise((resolve) => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
 
-	await pi.tools
-		.get("agent_ops")!
-		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
-	assert.equal(scheduler.ticks.length, 1);
-
-	// 孙子还活着：这一棵还没收场，继续等。
-	hc.terminals = [
-		terminal({ address: "t4m", labels: {} }),
-		terminal({ address: "t11", name: "grandkid", labels: { "pi.agent": "bbbb" }, parent: "t10" }),
-	];
-	await tickOnce(scheduler.ticks.shift());
-	assert.equal(pi.messages.length, 0);
-
-	// 整个子树都没了：给本地 agent 补一条。
-	hc.terminals = [terminal({ address: "t4m", labels: {} })];
-	await tickOnce(scheduler.ticks.shift());
-	assert.equal(pi.messages.length, 1);
-	const notice = parseAgentEnvelope(String(pi.messages[0].message.content));
-	assert.equal(notice?.type, "notice");
-	assert.equal(notice?.from, "aaaa");
-	assert.equal(notice?.name, "kid");
-	assert.equal(notice?.body, "It exited without replying.");
-	assert.equal(scheduler.ticks.length, 0); // 账销了，不再盯
+	assert.deepEqual(noticeBodies(pi), ["It exited without replying."]);
 });
 
-test("a reply cancels the pending death notice", async () => {
-	const hc = new FakeHc();
+test("send does not wait for a reply", async () => {
+	const hc = new FakeHc({ events: true });
+	hc.terminals = withChild();
+	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await sendTo(pi, "aaaa", "hi", "send");
+	await new Promise((resolve) => setImmediate(resolve));
+
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
-		terminal({ address: "t10", name: "kid", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
+		terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m", state: "finished" }),
 	];
-	const scheduler = manualSchedule();
-	const { pi } = await setup({ hc, schedule: scheduler.schedule });
-
-	await pi.tools
-		.get("agent_ops")!
-		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }),
-	});
-
-	hc.terminals = [terminal({ address: "t4m", labels: {} })];
-	await tickOnce(scheduler.ticks.shift());
-	// 只剩那条入站 reply，没有 notice。
-	assert.ok(pi.messages.every((entry) => parseAgentEnvelope(String(entry.message.content))?.type === "reply"));
-});
-
-test("a task from the target does not clear the pending ask", async () => {
-	const hc = new FakeHc();
-	hc.terminals = [
-		terminal({ address: "t4m", labels: {} }),
-		terminal({ address: "t10", name: "kid", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
-	];
-	const scheduler = manualSchedule();
-	const { pi } = await setup({ hc, schedule: scheduler.schedule });
-
-	await pi.tools
-		.get("agent_ops")!
-		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
-	// 对方发来的是新活，不是对我那条的回答：账不销。
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "task", body: "another job" }),
-	});
-
-	hc.terminals = [terminal({ address: "t4m", labels: {} })];
-	await tickOnce(scheduler.ticks.shift());
-	assert.equal(
-		pi.messages.filter((entry) => parseAgentEnvelope(String(entry.message.content))?.type === "notice").length,
-		1,
-	);
-});
-
-test("one reply clears every message sent to the target", async () => {
-	const hc = new FakeHc();
-	hc.terminals = [
-		terminal({ address: "t4m", labels: {} }),
-		terminal({ address: "t10", name: "kid", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
-	];
-	const scheduler = manualSchedule();
-	const { pi } = await setup({ hc, schedule: scheduler.schedule });
-
-	const send = async (): Promise<void> => {
-		await pi.tools
-			.get("agent_ops")!
-			.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
-	};
-	await send();
-	await send();
-
-	// 对方常把几条任务合成一条结论回：一条 reply 就把账销干净，
-	// 之后它退出也不再多一条「没回信」。
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }),
-	});
-	hc.terminals = [terminal({ address: "t4m", labels: {} })];
-	await tickOnce(scheduler.ticks.shift());
+	hc.emit("finished", "t10");
+	await new Promise((resolve) => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(noticeBodies(pi), []);
 });
 
-test("workStateOf 把每个状态词归到 working / stopped / gone / unknown", () => {
-	assert.equal(workStateOf({ state: "live", status: { app: "pi", state: "working" } }), "working");
-	for (const state of ["idle", "done", "blocked", "error"]) {
-		assert.equal(workStateOf({ state: "live", status: { app: "pi", state } }), "stopped");
-	}
-	assert.equal(workStateOf({ state: "live", status: null }), "unknown");
-	assert.equal(workStateOf({ state: "finished", status: { app: "pi", state: "idle" } }), "gone");
-});
-
-test("firstLine 取首行、去尾句号、截断", () => {
-	assert.equal(firstLine("\n 413 Request Entity Too Large. \nmore"), "413 Request Entity Too Large");
-	assert.equal(firstLine("a".repeat(300))?.length, 200);
-	assert.equal(firstLine(undefined), undefined);
-});
-
-test("with events, a child that stops without replying is reported once", async () => {
+test("a reply cancels the exit notice", async () => {
 	const hc = new FakeHc({ events: true });
 	hc.terminals = withChild();
-	const { pi } = await setup({ hc });
+	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
 	await sendTo(pi, "aaaa");
 	await new Promise((resolve) => setImmediate(resolve));
 
-	hc.emit("status", "t10", { status: { app: "pi", state: "working" } });
-	assert.deepEqual(noticeBodies(pi), [], "开工期间不报");
-
-	hc.emit("status", "t10", { status: { app: "pi", state: "idle" } });
-	assert.deepEqual(noticeBodies(pi), ["It stopped without replying."]);
-
-	// 同一段停止反复上报：只报一次。
-	hc.emit("status", "t10", { status: { app: "pi", state: "done" } });
-	assert.deepEqual(noticeBodies(pi), ["It stopped without replying."]);
-});
-
-test("with events, an error is reported with the first line of its message", async () => {
-	const hc = new FakeHc({ events: true });
-	hc.terminals = withChild();
-	const { pi } = await setup({ hc });
-	await sendTo(pi, "aaaa");
-	await new Promise((resolve) => setImmediate(resolve));
-
-	hc.emit("status", "t10", { status: { app: "pi", state: "working" } });
-	hc.emit("status", "t10", {
-		status: { app: "pi", state: "error", msg: "413 Request Entity Too Large.\nbody: too long" },
+	await pi.emit("input", {
+		type: "input",
+		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }),
 	});
-	assert.deepEqual(noticeBodies(pi), ["It hit an error: 413 Request Entity Too Large and has not replied."]);
+
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m", state: "finished" }),
+	];
+	hc.emit("finished", "t10");
+	await new Promise((resolve) => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(noticeBodies(pi), []);
+});
+
+test("a notice from the target clears the pending ask", async () => {
+	const hc = new FakeHc({ events: true });
+	hc.terminals = withChild();
+	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await sendTo(pi, "aaaa");
+	await new Promise((resolve) => setImmediate(resolve));
+
+	await pi.emit("input", {
+		type: "input",
+		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "notice", body: "I stopped without replying." }),
+	});
+
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m", state: "finished" }),
+	];
+	hc.emit("finished", "t10");
+	await new Promise((resolve) => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(noticeBodies(pi), ["I stopped without replying."]);
+});
+
+test("an ask from the target does not clear my pending ask", async () => {
+	const hc = new FakeHc({ events: true });
+	hc.terminals = withChild();
+	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await sendTo(pi, "aaaa");
+	await new Promise((resolve) => setImmediate(resolve));
+
+	// 对方发来的是新活，不是对我那条 ask 的回答：账不销。
+	await pi.emit("input", {
+		type: "input",
+		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "ask", body: "another job" }),
+	});
+
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m", state: "finished" }),
+	];
+	hc.emit("finished", "t10");
+	await new Promise((resolve) => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(noticeBodies(pi), ["It exited without replying."]);
+});
+
+test("one reply clears every ask sent to the target", async () => {
+	const hc = new FakeHc({ events: true });
+	hc.terminals = withChild();
+	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+
+	await sendTo(pi, "aaaa");
+	await sendTo(pi, "aaaa");
+	await new Promise((resolve) => setImmediate(resolve));
+
+	// 对方常把几条 ask 合成一条结论回：一条 reply 就把账销干净。
+	await pi.emit("input", {
+		type: "input",
+		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }),
+	});
+
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m", state: "finished" }),
+	];
+	hc.emit("finished", "t10");
+	await new Promise((resolve) => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(noticeBodies(pi), []);
+});
+
+test("A leaves idle and done to B: no stop notice on settle", async () => {
+	const hc = new FakeHc({ events: true });
+	hc.terminals = withChild();
+	const { pi } = await setup({ hc });
+	await sendTo(pi, "aaaa");
+	await new Promise((resolve) => setImmediate(resolve));
+
+	hc.emit("status", "t10", { status: { app: "pi", state: "working" } });
+	hc.emit("status", "t10", { status: { app: "pi", state: "idle" } });
+	hc.emit("status", "t10", { status: { app: "pi", state: "working" } });
+	hc.emit("status", "t10", { status: { app: "pi", state: "done" } });
+	assert.deepEqual(noticeBodies(pi), []);
 });
 
 test("with events, a blocked child names what it is waiting for", async () => {
@@ -1070,76 +1110,61 @@ test("with events, a blocked child names what it is waiting for", async () => {
 
 	hc.emit("status", "t10", { status: { app: "pi", state: "working" } });
 	hc.emit("status", "t10", { status: { app: "pi", state: "blocked", kind: "permission" } });
-	// 同一段里的第二次上报：已经有通知了，不再发。
+	// 同一笔账只报一次：第二次阻挡事件不再发。
 	hc.emit("status", "t10", { status: { app: "pi", state: "blocked", kind: "" } });
 	assert.deepEqual(noticeBodies(pi), ["It is blocked (permission) and has not replied."]);
 });
 
-test("with events, a target rewoken by cron is reported once per message, not once per stop", async () => {
-	// cron 驱动的目标每几分钟 working → idle 一轮，但它是自己醒的，不是对我这条消息的回答。
-	// 同一笔账只能报一次，否则每次醒来的停住都变成一条通知，通知再驱动下一轮消息。
+test("with events, an error is reported with the first line of its message", async () => {
 	const hc = new FakeHc({ events: true });
 	hc.terminals = withChild();
 	const { pi } = await setup({ hc });
 	await sendTo(pi, "aaaa");
 	await new Promise((resolve) => setImmediate(resolve));
 
-	hc.emit("status", "t10", { status: { app: "pi", state: "working" } });
-	hc.emit("status", "t10", { status: { app: "pi", state: "idle" } });
-	hc.emit("status", "t10", { status: { app: "pi", state: "working" } });
-	hc.emit("status", "t10", { status: { app: "pi", state: "idle" } });
-	assert.deepEqual(noticeBodies(pi), ["It stopped without replying."]);
+	hc.emit("status", "t10", {
+		status: { app: "pi", state: "error", msg: "413 Request Entity Too Large.\nbody: too long" },
+	});
+	assert.deepEqual(noticeBodies(pi), ["It hit an error: 413 Request Entity Too Large and has not replied."]);
 });
 
-test("a reply does not start a ledger: nobody owes an answer to it", async () => {
+test("a blocked notice clears only the target it names", async () => {
 	const hc = new FakeHc({ events: true });
-	hc.terminals = withChild({ app: "pi", state: "working" });
-	const { pi } = await setup({ hc });
-	await pi.tools
-		.get("agent_ops")!
-		.execute("call", { action: "send", id: "aaaa", message: "done", type: "reply" }, undefined, undefined, context());
-	await new Promise((resolve) => setImmediate(resolve));
-
-	// 对方停了、甚至没了，都不该冒出「它没回信」。
-	hc.emit("status", "t10", { status: { app: "pi", state: "idle" } });
-	hc.terminals = [terminal({ address: "t4m", labels: {} })];
-	hc.emit("removed", "t10");
-	await new Promise((resolve) => setImmediate(resolve));
-	assert.deepEqual(noticeBodies(pi), []);
-});
-
-test("with events, a child that was already working at subscribe time still reports its stop", async () => {
-	// 订阅那一刻它就在干活（send 之后才开始盯）：快照要算开工过，
-	// 否则错过那条 working，停下时就认不出来。
-	const hc = new FakeHc({ events: true });
-	hc.terminals = withChild({ app: "pi", state: "working" });
-	const { pi } = await setup({ hc });
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t10", name: "kid", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
+		terminal({ address: "t11", name: "other", labels: { "pi.agent": "bbbb" }, parent: "t4m" }),
+	];
+	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
 	await sendTo(pi, "aaaa");
+	await sendTo(pi, "bbbb");
 	await new Promise((resolve) => setImmediate(resolve));
 
-	hc.emit("status", "t10", { status: { app: "pi", state: "idle" } });
-	assert.deepEqual(noticeBodies(pi), ["It stopped without replying."]);
-});
+	hc.emit("status", "t10", { status: { app: "pi", state: "blocked", kind: "permission" } });
+	assert.deepEqual(noticeBodies(pi), ["It is blocked (permission) and has not replied."]);
 
-test("with events, an idle snapshot right after a send is not a stop", async () => {
-	// 刚发出去它还是 idle 快照：没有「变了」的含义，等真事件。
-	const hc = new FakeHc({ events: true });
-	hc.terminals = withChild();
-	const { pi } = await setup({ hc });
-	await sendTo(pi, "aaaa");
+	// 报的是 aaaa，销的也只能是 aaaa 的账；bbbb 退出仍要报。
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t11", labels: { "pi.agent": "bbbb" }, parent: "t4m", state: "finished" }),
+	];
+	hc.emit("finished", "t11");
 	await new Promise((resolve) => setImmediate(resolve));
-	assert.deepEqual(noticeBodies(pi), []);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(noticeBodies(pi), [
+		"It is blocked (permission) and has not replied.",
+		"It exited without replying.",
+	]);
 });
 
-test("a stop notice is not repeated when the target exits afterwards", async () => {
+test("a blocked notice is not repeated when the target exits afterwards", async () => {
 	const hc = new FakeHc({ events: true });
 	hc.terminals = withChild();
 	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
 	await sendTo(pi, "aaaa");
 	await new Promise((resolve) => setImmediate(resolve));
 
-	hc.emit("status", "t10", { status: { app: "pi", state: "working" } });
-	hc.emit("status", "t10", { status: { app: "pi", state: "idle" } });
+	hc.emit("status", "t10", { status: { app: "pi", state: "blocked", kind: "permission" } });
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
 		terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m", state: "finished" }),
@@ -1148,31 +1173,55 @@ test("a stop notice is not repeated when the target exits afterwards", async () 
 	await new Promise((resolve) => setImmediate(resolve));
 	await new Promise((resolve) => setImmediate(resolve));
 
-	assert.deepEqual(noticeBodies(pi), ["It stopped without replying."]);
+	assert.deepEqual(noticeBodies(pi), ["It is blocked (permission) and has not replied."]);
 });
 
-test("without event support, polling still reports a stop exactly once", async () => {
+test("a notice that cannot be delivered keeps the ledger until the next event", async () => {
+	const hc = new FakeHc({ events: true });
+	hc.terminals = withChild();
+	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await sendTo(pi, "aaaa");
+	await new Promise((resolve) => setImmediate(resolve));
+
+	const deliver = pi.sendMessage.bind(pi);
+	let failures = 1;
+	pi.sendMessage = (message: any, options?: unknown) => {
+		if (parseAgentEnvelope(String(message.content))?.type === "notice" && failures > 0) {
+			failures -= 1;
+			throw new Error("delivery failed");
+		}
+		deliver(message, options);
+	};
+
+	hc.emit("status", "t10", { status: { app: "pi", state: "blocked", kind: "permission" } });
+	assert.deepEqual(noticeBodies(pi), [], "没发出去就不算报过");
+
+	// 下一次事件（退出）重试；不靠定时器。
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m", state: "finished" }),
+	];
+	hc.emit("finished", "t10");
+	await new Promise((resolve) => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(noticeBodies(pi), ["It exited without replying."]);
+});
+
+test("without events, an ask is never reported: no polling", async () => {
 	const hc = new FakeHc();
 	hc.terminals = withChild();
-	const clock = { value: 1_000 };
 	const scheduler = manualSchedule();
-	const { pi } = await setup({ hc, schedule: scheduler.schedule, now: () => clock.value });
+	const { pi } = await setup({ hc, schedule: scheduler.schedule });
 	await sendTo(pi, "aaaa");
 
-	await tickOnce(scheduler.ticks.shift());
-	assert.deepEqual(noticeBodies(pi), [], "启动宽限内不报");
-
-	clock.value += 21_000;
-	await tickOnce(scheduler.ticks.shift());
-	await tickOnce(scheduler.ticks.shift());
-	assert.deepEqual(noticeBodies(pi), ["It stopped without replying."]);
+	assert.equal(scheduler.ticks.length, 0, "台账不排定时器");
+	assert.deepEqual(noticeBodies(pi), []);
 });
 
 test("killing an awaited target on purpose is not reported", async () => {
-	const hc = new FakeHc();
+	const hc = new FakeHc({ events: true });
 	hc.terminals = withChild();
-	const scheduler = manualSchedule();
-	const { pi } = await setup({ hc, schedule: scheduler.schedule, killGraceMs: 20 });
+	const { pi } = await setup({ hc, killGraceMs: 20 });
 	await sendTo(pi, "aaaa");
 
 	const result = await pi.tools
@@ -1180,9 +1229,109 @@ test("killing an awaited target on purpose is not reported", async () => {
 		.execute("call", { action: "kill", id: "aaaa" }, undefined, undefined, context());
 	assert.match(toolResultText(result), /^Killed agent aaaa/);
 
-	for (const tick of scheduler.ticks.splice(0)) await tickOnce(tick);
+	await new Promise((resolve) => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(noticeBodies(pi), []);
 });
+
+test("an inbound ask forces one reply turn, then gives up with a notice", async () => {
+	const hc = new FakeHc();
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t7", name: "asker", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
+	];
+	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+
+	await pi.emit("input", {
+		type: "input",
+		text: formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "do it" }),
+	});
+
+	const boundary = (await pi.emit("agent_before_settle", settleBoundary(), context())) as {
+		entries: { type: string; content: string; display?: boolean }[];
+		continue?: boolean;
+	};
+	assert.equal(boundary.continue, true);
+	assert.equal(boundary.entries.length, 1);
+	assert.equal(boundary.entries[0].type, "custom_message");
+	assert.equal(boundary.entries[0].display, true, "提醒要进 TUI");
+	assert.match(boundary.entries[0].content, /asker \(aaaa\)/);
+
+	// 第二次 settle：不再续轮。
+	assert.equal(await pi.emit("agent_before_settle", settleBoundary(), context()), undefined);
+
+	const shown = pi.messages.length;
+	await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
+	const sends = hc.callsOf("send");
+	assert.equal(sends.length, 1);
+	const envelope = parseAgentEnvelope(String(sends[0].params.text));
+	assert.equal(envelope?.type, "notice");
+	assert.equal(envelope?.from, "cccc");
+	assert.equal(envelope?.body, "I stopped without replying.");
+	assert.equal(pi.messages.length, shown, "give-up notice does not enter the local context");
+});
+
+test("replying clears the inbound ask before settling", async () => {
+	const hc = new FakeHc();
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t7", name: "asker", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
+	];
+	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+
+	await pi.emit("input", {
+		type: "input",
+		text: formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "do it" }),
+	});
+	await pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: "aaaa", message: "done", type: "reply" }, undefined, undefined, context());
+
+	assert.equal(await pi.emit("agent_before_settle", settleBoundary(), context()), undefined);
+	await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
+
+	const sends = hc.callsOf("send");
+	assert.equal(sends.length, 1, "only the reply, no give-up notice");
+	assert.equal(parseAgentEnvelope(String(sends[0].params.text))?.type, "reply");
+});
+
+test("an inbound send creates no debt", async () => {
+	const hc = new FakeHc();
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t7", name: "asker", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
+	];
+	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+
+	await pi.emit("input", {
+		type: "input",
+		text: formatAgentEnvelope({ from: "aaaa", name: "asker", type: "send", body: "just so you know" }),
+	});
+	assert.equal(await pi.emit("agent_before_settle", settleBoundary(), context()), undefined);
+	await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
+	assert.equal(hc.callsOf("send").length, 0);
+});
+
+test("an aborted settle still gives up with a notice", async () => {
+	const hc = new FakeHc();
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t7", name: "asker", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
+	];
+	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+
+	await pi.emit("input", {
+		type: "input",
+		text: formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "do it" }),
+	});
+
+	// aborted 的 run 不会跑 agent_before_settle，直接 settle。
+	await pi.emit("agent_settled", { type: "agent_settled", aborted: true }, context());
+	const sends = hc.callsOf("send");
+	assert.equal(sends.length, 1);
+	assert.equal(parseAgentEnvelope(String(sends[0].params.text))?.type, "notice");
+});
+
 
 test("only quit tears down direct children", async () => {
 	const hc = new FakeHc();
@@ -1483,9 +1632,6 @@ test("the countdown only starts once no live child terminal is left", async () =
 });
 
 test("background activity from other extensions pauses the countdown", async () => {
-	let busy = true;
-	registerBusyProbe("test-activity", () => busy);
-
 	const hc = new FakeHc();
 	const clock = { value: 0 };
 	const scheduler = manualSchedule();
@@ -1498,26 +1644,23 @@ test("background activity from other extensions pauses the countdown", async () 
 	const shutdowns: number[] = [];
 	const ctx = context({ shutdown: () => shutdowns.push(clock.value) });
 
-	try {
-		await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, ctx);
-		clock.value = 200_000;
-		await tickOnce(scheduler.ticks[0]);
-		assert.deepEqual(shutdowns, []);
+	pi.events.emit(ACTIVITY_CHANNELS.bg, { running: 1, services: 0 });
+	await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, ctx);
+	clock.value = 200_000;
+	await tickOnce(scheduler.ticks[0]);
+	assert.deepEqual(shutdowns, []);
 
-		// 忙的一直不算；从「忙」回到「安静」的那一刻才起算。
-		busy = false;
-		clock.value = 230_000;
-		await tickOnce(scheduler.ticks[0]);
-		clock.value = 409_000;
-		await tickOnce(scheduler.ticks[0]);
-		assert.deepEqual(shutdowns, []);
+	// 忙的一直不算；从「忙」回到「安静」的那一刻才起算。
+	pi.events.emit(ACTIVITY_CHANNELS.bg, { running: 0, services: 0 });
+	clock.value = 230_000;
+	await tickOnce(scheduler.ticks[0]);
+	clock.value = 409_000;
+	await tickOnce(scheduler.ticks[0]);
+	assert.deepEqual(shutdowns, []);
 
-		clock.value = 410_000;
-		await tickOnce(scheduler.ticks[0]);
-		assert.deepEqual(shutdowns, [410_000]);
-	} finally {
-		registerBusyProbe("test-activity", () => false);
-	}
+	clock.value = 410_000;
+	await tickOnce(scheduler.ticks[0]);
+	assert.deepEqual(shutdowns, [410_000]);
 });
 
 test("new input cancels the pending countdown", async () => {
@@ -1619,7 +1762,7 @@ test("envelope round-trips and rejects foreign text", () => {
 	assert.equal(
 		text,
 		[
-			'<agent_message from="a7k2" name="reviewer" type="task">',
+			'<agent_message from="a7k2" name="reviewer" type="ask">',
 			"  <content>",
 			"    hi",
 			"    there",
@@ -1633,9 +1776,13 @@ test("envelope round-trips and rejects foreign text", () => {
 	assert.deepEqual(parseAgentEnvelope(text), {
 		from: "a7k2",
 		name: "reviewer",
-		type: "task",
+		type: "ask",
 		body: "hi\nthere",
 	});
+
+	const send = formatAgentEnvelope({ from: "a7k2", type: "send", body: "fyi" });
+	assert.ok(!send.includes("<note>"));
+	assert.equal(parseAgentEnvelope(send)?.type, "send");
 
 	const reply = formatAgentEnvelope({ from: "a7k2", type: "reply", body: "done" });
 	assert.equal(
@@ -1657,7 +1804,12 @@ test("envelope round-trips and rejects foreign text", () => {
 	assert.equal(parseAgentEnvelope('<agent a7k2 "boss">\ndone'), undefined);
 	assert.equal(parseAgentEnvelope('<from agent a7k2 "boss">\ndone'), undefined);
 	// 没有 <content> 的也不认。
-	assert.equal(parseAgentEnvelope('<agent_message from="a7k2" type="task">\nhi\n</agent_message>'), undefined);
+	assert.equal(parseAgentEnvelope('<agent_message from="a7k2" type="ask">\nhi\n</agent_message>'), undefined);
+	// 旧类型 task 不再认：升级时所有 agent 一起重启。
+	assert.equal(
+		parseAgentEnvelope('<agent_message from="a7k2" type="task">\n  <content>\n    hi\n  </content>\n</agent_message>'),
+		undefined,
+	);
 
 	// 空正文：content 里只有换行，解析回空串。
 	assert.equal(parseAgentEnvelope(formatAgentEnvelope({ from: "a7k2", body: "" }))?.body, "");
@@ -1735,7 +1887,7 @@ test("hc transport wrapper is unwrapped before the envelope", () => {
 	assert.deepEqual(parseAgentEnvelope(wrapped), {
 		from: "a7k2",
 		name: undefined,
-		type: "task",
+		type: "ask",
 		body: "hi",
 	});
 	assert.equal(stripHcTransport(wrapped), formatAgentEnvelope({ from: "a7k2", body: "hi" }));
@@ -1972,13 +2124,21 @@ test("splitDraftFromEnvelope finds the real envelope after a draft", () => {
 	assert.equal(splitDraftFromEnvelope("just a human message"), undefined);
 });
 
-test("subagent done OSC is rewritten to idle", () => {
-	assert.equal(
-		rewriteDoneStatus("\x1b]7501;state=done:app=pi:msg=c2V0dGxlY2hpbGQ=\x1b\\"),
-		"\x1b]7501;state=idle:app=pi:msg=c2V0dGxlY2hpbGQ=\x1b\\",
-	);
-	assert.equal(rewriteDoneStatus("\x1b]7501;state=idle:app=pi\x1b\\"), "\x1b]7501;state=idle:app=pi\x1b\\");
-	assert.equal(rewriteDoneStatus("hello"), "hello");
+test("subagent OSC done is not rewritten anymore", async () => {
+	await setup({ hc: new FakeHc(), env: childEnv("180") });
+	const original = process.stdout.write;
+	const chunks: string[] = [];
+	process.stdout.write = ((chunk: unknown) => {
+		chunks.push(String(chunk));
+		return true;
+	}) as typeof process.stdout.write;
+	try {
+		const done = "]7501;state=done:app=pi:msg=Y2hpbGQ=\\";
+		process.stdout.write(done);
+		assert.deepEqual(chunks, [done]);
+	} finally {
+		process.stdout.write = original;
+	}
 });
 
 test("destroy_time normalizes tool input and parses the child env", () => {
@@ -1993,14 +2153,4 @@ test("destroy_time normalizes tool input and parses the child env", () => {
 	assert.equal(parseDestroyTime(" 90 "), 90);
 	assert.equal(parseDestroyTime("-5"), 0);
 	assert.equal(parseDestroyTime("abc"), 0);
-});
-
-test("busy probes are keyed by name and swallow failures", () => {
-	registerBusyProbe("probe-runs", () => true);
-	assert.equal(hasBusyActivity(), true);
-	registerBusyProbe("probe-runs", () => false);
-	registerBusyProbe("probe-throws", () => {
-		throw new Error("boom");
-	});
-	assert.equal(hasBusyActivity(), false);
 });

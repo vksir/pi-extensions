@@ -235,15 +235,21 @@ test("/bg 卡片：在跑全显，已完成只取最新 5 条", () => {
 
 // ─── 扩展接线：注册、委托、回传、终止 ───
 
-import { hasBusyActivity } from "../extensions/lib/activity.ts";
+import { createActivityView } from "../extensions/lib/activity.ts";
 import { captureCodemodeTool, registerPiBg } from "../extensions/pi-bg.ts";
 import { BG_INFO_ENTRY, visibleJobs } from "../extensions/lib/tui/bg-info.ts";
 import { VisualTailPreview, stripTruncationFooter, truncationWarning } from "../extensions/lib/tui/visual-tail.ts";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
+interface FakeEvents {
+	emit(channel: string, data: unknown): void;
+	on(channel: string, handler: (data: unknown) => void): () => void;
+}
+
 interface FakePi {
 	pi: ExtensionAPI;
+	events: FakeEvents;
 	tools: Map<string, any>;
 	commands: Map<string, any>;
 	sent: Array<{ message: any; options: any }>;
@@ -265,6 +271,21 @@ const SCHEMAS: Record<string, any> = {
 	codemode: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
 };
 
+function fakeEvents(): FakeEvents {
+	const handlers = new Map<string, Set<(data: unknown) => void>>();
+	return {
+		emit(channel, data) {
+			for (const handler of handlers.get(channel) ?? []) handler(data);
+		},
+		on(channel, handler) {
+			const set = handlers.get(channel) ?? new Set();
+			handlers.set(channel, set);
+			set.add(handler);
+			return () => set.delete(handler);
+		},
+	};
+}
+
 function fakePi(active: string[] = ["bash", "codemode"]): FakePi {
 	const tools = new Map<string, any>();
 	const commands = new Map<string, any>();
@@ -275,6 +296,7 @@ function fakePi(active: string[] = ["bash", "codemode"]): FakePi {
 	const settings: Record<string, unknown> = {};
 	const messageRenderers = new Map<string, any>();
 	const entryRenderers = new Map<string, any>();
+	const events = fakeEvents();
 	const pi = {
 		registerTool: (def: any) => {
 			captured.push(def);
@@ -295,8 +317,9 @@ function fakePi(active: string[] = ["bash", "codemode"]): FakePi {
 				promptGuidelines: [],
 			})),
 		getActiveTools: () => [...active],
+		events,
 	} as unknown as ExtensionAPI;
-	return { pi, tools, commands, sent, handlers, entries, captured, settings, messageRenderers, entryRenderers };
+	return { pi, events, tools, commands, sent, handlers, entries, captured, settings, messageRenderers, entryRenderers };
 }
 
 /** 注册扩展并跑一次 `session_start`：工具是在那里注册的。 */
@@ -306,12 +329,14 @@ function setup(
 		codemode?: ToolDefinition | null;
 		promoteAfterSeconds?: number;
 		createBash?: (cwd: string) => ToolDefinition;
+		maxTaskRuntimeMs?: number;
 	} = {},
 ): FakePi {
 	const fake = fakePi(options.active);
 	fake.settings[SETTINGS_KEY] = { promoteAfterSeconds: options.promoteAfterSeconds ?? 0 };
 	registerPiBg(fake.pi, options.codemode === undefined ? stubCodemode([]) : options.codemode, {
 		createBash: options.createBash ?? (() => stubBash()),
+		maxTaskRuntimeMs: options.maxTaskRuntimeMs,
 	});
 	fake.handlers.get("session_start")!({ type: "session_start" }, { cwd: process.cwd() });
 	return fake;
@@ -458,9 +483,13 @@ test("两个后端都未启用时 bg 也不注册", () => {
 	assert.equal(tools.size, 0);
 });
 
-test("schema 直接复用内置工具的那一份", () => {
+test("schema 复用内置工具的参数，并补一个 service", () => {
 	const { tools } = setup({ codemode: stubCodemode([]) });
-	assert.equal(tools.get("bash_bg").parameters, SCHEMAS.bash);
+	const parameters = tools.get("bash_bg").parameters;
+	assert.equal(parameters.properties.command, SCHEMAS.bash.properties.command);
+	assert.equal(parameters.properties.timeout, SCHEMAS.bash.properties.timeout);
+	assert.equal(parameters.required, SCHEMAS.bash.required);
+	assert.equal(parameters.properties.service.type, "boolean");
 });
 
 test("prepareLoadout：后端离开 declared 时隐藏自己", () => {
@@ -651,6 +680,33 @@ test("前台 bash 到点晋升：立刻返回、入任务表、结束时照常�
 	assert.match(sent[0]!.message.content, /all good$/);
 });
 
+test("前台晋升任务从原始调用起算硬上限", async () => {
+	const definition = {
+		name: "bash",
+		label: "bash",
+		description: "fake bash",
+		parameters: SCHEMAS.bash,
+		outputSchema: { type: "object" },
+		execute: async (_id: string, _params: any, signal: AbortSignal) =>
+			new Promise((_resolve, reject) => {
+				signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+			}),
+	} as unknown as ToolDefinition;
+	const { tools } = setup({
+		promoteAfterSeconds: 0.02,
+		maxTaskRuntimeMs: 80,
+		createBash: () => definition,
+	});
+
+	const promoted = await tools.get("bash")!.execute("call-1", { command: "long" }, undefined, undefined, {});
+	const id = promoted.details.promoted as string;
+	await new Promise((resolve) => setTimeout(resolve, 150));
+
+	const shown = await tools.get("bg_ops")!.execute("call-2", { action: "show", id }, undefined, undefined, {});
+	assert.match(shown.content[0].text, /failed/);
+	assert.match(shown.content[0].text, /1-hour background task limit/);
+});
+
 test("前台 bash 在预算内结束：原样返回结果，structuredContent 不丢", async () => {
 	const bash = hangingBash();
 	const { tools } = setup({ promoteAfterSeconds: 5, createBash: () => bash.definition });
@@ -775,6 +831,7 @@ test("守则不分工具，全挂在 bg_ops 上；长命令的名字与阈值都
 	const both = setup({ promoteAfterSeconds: 90 });
 	assert.deepEqual(both.tools.get("bg_ops").promptGuidelines, [
 		"Use bash_bg or codemode_bg for commands or scripts that may take over 90 seconds.",
+		"Use service: true only for long-lived servers or watchers. Service jobs have no 1-hour cap and do not count as working.",
 		"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 	assert.equal(both.tools.get("bash_bg").promptGuidelines, undefined);
@@ -784,6 +841,7 @@ test("守则不分工具，全挂在 bg_ops 上；长命令的名字与阈值都
 	const off = setup({ promoteAfterSeconds: 0 });
 	assert.deepEqual(off.tools.get("bg_ops").promptGuidelines, [
 		"Use bash_bg or codemode_bg for commands or scripts that may take over 3 minutes.",
+		"Use service: true only for long-lived servers or watchers. Service jobs have no 1-hour cap and do not count as working.",
 		"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 
@@ -791,27 +849,72 @@ test("守则不分工具，全挂在 bg_ops 上；长命令的名字与阈值都
 	const bashOnly = setup({ active: ["bash"] });
 	assert.deepEqual(bashOnly.tools.get("bg_ops").promptGuidelines, [
 		"Use bash_bg for commands that may take over 3 minutes.",
+		"Use service: true only for long-lived servers or watchers. Service jobs have no 1-hour cap and do not count as working.",
 		"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 
 	const codemodeOnly = setup({ active: ["codemode"] });
 	assert.deepEqual(codemodeOnly.tools.get("bg_ops").promptGuidelines, [
 		"Use codemode_bg for scripts that may take over 3 minutes.",
+		"Use service: true only for long-lived servers or watchers. Service jobs have no 1-hour cap and do not count as working.",
 		"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 });
 
-test("running background jobs register as process activity", async () => {
-	const { tools } = setup();
+test("running background jobs publish task activity", async () => {
+	const { tools, pi } = setup();
+	const activity = createActivityView(pi);
 	// 永不结束的委托：任务会一直停在 running。
 	const ctx = { executeTool: () => new Promise(() => undefined) };
 
 	const started = await tools.get("bash_bg")!.execute("call-1", { command: "sleep 60" }, undefined, undefined, ctx);
 	const id = started.details.jobs[0].id;
-	assert.equal(hasBusyActivity(), true);
+	assert.equal(activity.state.bgRunning, 1);
+	assert.equal(activity.state.bgServices, 0);
 
 	await tools.get("bg_ops")!.execute("call-2", { action: "kill", id }, undefined, undefined, ctx);
-	assert.equal(hasBusyActivity(), false);
+	assert.equal(activity.state.bgRunning, 0);
+});
+
+test("service jobs publish keep-alive activity but not working", async () => {
+	const { tools, pi } = setup();
+	const activity = createActivityView(pi);
+	const ctx = { executeTool: () => new Promise(() => undefined) };
+
+	const started = await tools
+		.get("bash_bg")!
+		.execute("call-1", { command: "npm run dev", service: true }, undefined, undefined, ctx);
+	const id = started.details.jobs[0].id;
+	assert.equal(activity.state.bgRunning, 0);
+	assert.equal(activity.state.bgServices, 1);
+	assert.equal(activity.state.oscWorking, false);
+	assert.equal(activity.state.keepAlive, true);
+
+	const shown = await tools.get("bg_ops")!.execute("call-2", { action: "show", id }, undefined, undefined, ctx);
+	assert.match(shown.content[0].text, /running · service/);
+
+	await tools.get("bg_ops")!.execute("call-3", { action: "kill", id }, undefined, undefined, ctx);
+	assert.equal(activity.state.bgServices, 0);
+	assert.equal(activity.state.keepAlive, false);
+});
+
+test("finite background tasks stop at the hard runtime cap", async () => {
+	const { tools } = setup({ maxTaskRuntimeMs: 20 });
+	const ctx = {
+		executeTool: (_name: string, _input: unknown, options: { signal: AbortSignal }) =>
+			new Promise((_resolve, reject) => {
+				options.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+			}),
+	};
+
+	const started = await tools
+		.get("bash_bg")!
+		.execute("call-1", { command: "sleep 60" }, undefined, undefined, ctx);
+	const id = started.details.jobs[0].id;
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	const shown = await tools.get("bg_ops")!.execute("call-3", { action: "show", id }, undefined, undefined, ctx);
+	assert.match(shown.content[0].text, /failed/);
+	assert.match(shown.content[0].text, /1-hour background task limit/);
 });
 
 // ─── TUI 回显：与内置 bash 工具同款折叠 ───

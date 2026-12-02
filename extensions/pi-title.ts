@@ -2,7 +2,9 @@
  * Pi Title Extension
  *
  * 普通终端：在 Pi agent 运行时，为终端窗口标题添加旋转动画，
- * 指示 agent 正在活跃处理中。agent 结束后恢复原标题。
+ * 指示 agent 正在活跃处理中。动画跟随任务级 `taskWorking`：本进程 run、有限 bg 任务、
+ * 待触发 cron、正在工作的子代理都会让它继续转；service / 未来 cron / idle 子代理不算。
+ * 任务结束恢复原标题。
  *
  * herdr 环境：不改窗口标题；两代 herdr 下 `/name` 更名会话时，同步重命名 pi 所在
  * 标签（env 探测与更名命令在 lib/herdr.ts）：旧 herdr 的 HERDR_TAB_ID 直接寻址，
@@ -18,7 +20,7 @@
  * `π - <会话名> - <cwd>`，而 herdr 在标签未命名时就显示这个标题，于是恢复出来的
  * 命名会话会变成 `π - abc - <cwd>`。因此会话名存在时，启动后把标签重新对齐到它。
  *
- * 子会话：进程内子 agent（如 @tintinweb/pi-subagents）会在同一进程里为子会话
+ * 子会话：进程内子会话（`ctx.mode` 不是 "tui"）会在同一进程里为子会话
  * 重新加载本扩展，并触发各自的 agent 与更名事件；其 ctx.mode 不是 "tui"。
  * 全部 handler 据此忽略子会话，标题与标签只由主 TUI 会话管理。
  *
@@ -27,6 +29,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createActivityView } from "./lib/activity.ts";
 import { fitTitle, runAutoName, sanitizeTitle } from "./lib/auto-name.ts";
 import { createTabRenamer, inHerdrApp, inHerdrEnv, inSubAgentProcess } from "./lib/herdr.ts";
 import { readExtensionSettings } from "./lib/settings.ts";
@@ -42,8 +45,12 @@ type SessionKey = ExtensionContext["sessionManager"];
 
 // 活跃 session → 其 ctx。主 session 先插入，Map 迭代按插入序，主优先。
 const activeSessions = new Map<SessionKey, ExtensionContext>();
+/** 主 TUI 会话的 ctx；没有 run 时也要用它恢复标题、驱动 bg/cron 引起的动画。 */
+let mainCtx: ExtensionContext | undefined;
 let timer: ReturnType<typeof setInterval> | null = null;
 let frame = 0;
+/** 来源活动快照里的 taskWorking；由 createActivityView 更新。 */
+let taskWorking = false;
 
 function getTitle(ctx: ExtensionContext): string {
 	const session = ctx.sessionManager.getSessionName();
@@ -52,8 +59,7 @@ function getTitle(ctx: ExtensionContext): string {
 }
 
 function pickCtx(): ExtensionContext | undefined {
-	for (const ctx of activeSessions.values()) return ctx;
-	return undefined;
+	return mainCtx ?? activeSessions.values().next().value;
 }
 
 function tick(): void {
@@ -66,35 +72,40 @@ function tick(): void {
 	}
 }
 
-function start(ctx: ExtensionContext): void {
-	const session = ctx.sessionManager;
-	if (!activeSessions.has(session)) activeSessions.set(session, ctx);
+function startAnimation(): void {
 	if (timer !== null) return;
-
 	frame = 0;
 	tick();
 	timer = setInterval(tick, INTERVAL_MS);
 }
 
-function stop(ctx: ExtensionContext, title: string): void {
-	activeSessions.delete(ctx.sessionManager);
-	if (activeSessions.size > 0) return;
-
-	if (timer !== null) {
-		clearInterval(timer);
-		timer = null;
-	}
+function stopAnimation(ctx: ExtensionContext): void {
+	if (timer === null) return; // 没有动画就别碰标题：session_start 不该额外写一次
+	clearInterval(timer);
+	timer = null;
 	frame = 0;
-	ctx.ui.setTitle(title);
+	ctx.ui.setTitle(getTitle(ctx));
+}
+
+/** 本地 run 或来源活动（bg / cron / 子代理）仍有活时转动画，否则恢复原标题。 */
+function syncTitle(): void {
+	const ctx = mainCtx ?? pickCtx();
+	if (!ctx) {
+		if (timer !== null) {
+			clearInterval(timer);
+			timer = null;
+			frame = 0;
+		}
+		return;
+	}
+	if (activeSessions.size > 0 || taskWorking) startAnimation();
+	else stopAnimation(ctx);
 }
 
 function cleanup(ctx: ExtensionContext): void {
 	activeSessions.delete(ctx.sessionManager);
-	if (activeSessions.size > 0 || timer === null) return;
-
-	clearInterval(timer);
-	timer = null;
-	frame = 0;
+	if (mainCtx?.sessionManager === ctx.sessionManager) mainCtx = undefined;
+	syncTitle();
 }
 
 // ─── 自动标签名（仅 herdr app） ───
@@ -238,14 +249,32 @@ export default function (pi: ExtensionAPI) {
 		return;
 	}
 
+	// 标题动画不跟踪子会话的 run；bg / cron / 子代理只通过来源快照进来。
+	const activity = createActivityView(pi, { trackRun: false });
+	taskWorking = activity.state.taskWorking;
+	activity.onChange((state) => {
+		taskWorking = state.taskWorking;
+		syncTitle();
+	});
+
+	pi.on("session_start", async (_event, ctx) => {
+		if (ctx.mode !== "tui") return;
+		mainCtx = ctx;
+		syncTitle();
+	});
+
 	pi.on("agent_start", async (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
-		start(ctx);
+		mainCtx ??= ctx;
+		activeSessions.set(ctx.sessionManager, ctx);
+		syncTitle();
 	});
 
 	pi.on("agent_settled", async (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
-		stop(ctx, getTitle(ctx));
+		mainCtx ??= ctx;
+		activeSessions.delete(ctx.sessionManager);
+		syncTitle();
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {

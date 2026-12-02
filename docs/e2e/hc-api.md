@@ -67,6 +67,10 @@ hc kill e2e
 
 - **Git Bash 会改路径**：以 `/` 开头的参数被当成路径（`/bg` → `C:/Program Files/Git/bg`）。走 API 即可绕开；不得已用 CLI 时加 `MSYS_NO_PATHCONV=1`。
 - **working 时读不到历史**：`hc read` 只给可见屏幕，`terminal.wait` 之后再读才有完整输出。
-- **发送会等草稿**：`terminal.send` 会等人正在输入的内容（最多 60 秒）；脚本里传 `if: "idle"` 更稳。
+- **发送会等草稿**：`terminal.send` 会等人正在输入的内容（最多 60 秒）；脚本里传 `if: "idle"` 更稳。但如果 bg 任务把 OSC 压成 `working`，即使输入框空闲，`if: "idle"` 也会返回 `status_mismatch`；这时发 `/bg`、`/bg kill` 必须省略 `if`。
+- **Git Bash 会改写斜杠命令**：`echo '/cron list' | hc connect` 或经 argv 传文本可能被 MSYS 改写成 `C:/Program Files/Git/cron list`，于是被当成普通消息。稳妥写法是命令文本落盘，再在 python 进程内读文件并输出 JSON-RPC：
+  `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' python -c '...json.dumps({"method":"terminal.send","params":{"terminal":argv[2],"text":open(argv[1]).read()}})' /tmp/cmd.txt TERM | hc connect --json`。
+- **`hc read --json` 的 stitched 文本**偶发孤立代理字符（`•` 被拼接边界切断）；判断乱码以 plain `hc read` 为准。
+- **`hc get` 的 `turn` 不总是可靠**：长轮次里可能停在旧值；判断“模型已回复”用 `hc read --lines` 历史 + 持续 working 证据，不要只看 turn。
 - **别污染别人的上下文**：起终端带 `--no-notify`，否则 hc 会往父 agent 里打字。
 - **收尾**：`hc kill <name>`，再用 `hc ls` 确认没有残留终端。

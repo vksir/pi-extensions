@@ -43,6 +43,7 @@ export function jobRef(job: BgJob): string {
 /** 状态行拆出的原始片段：状态词、退出码（若有）、耗时（若有）。 */
 function statusParts(job: BgJob): string[] {
 	const parts: string[] = [statusLabel(job.status)];
+	if (job.service) parts.push("service");
 	if (job.status !== "running" && job.exitCode !== undefined) parts.push(`exit ${job.exitCode}`);
 	if (job.status === "running") parts.push(elapsedText(Date.now() - job.startedAt));
 	else if (job.durationMs !== undefined) parts.push(elapsedText(job.durationMs));

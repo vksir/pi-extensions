@@ -57,7 +57,7 @@ import {
 	type ToolLoadout,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { registerBusyProbe } from "./lib/activity.ts";
+import { onActivityHello, publishBg } from "./lib/activity.ts";
 import { piBgPrompt } from "./prompt/pi-bg.ts";
 import {
 	type BgJob,
@@ -110,6 +110,9 @@ interface PiBgSettings {
 	promoteAfterSeconds?: number;
 }
 
+/** 有限后台任务的硬上限：1 小时。service 任务不受这个限制。 */
+const TASK_MAX_RUNTIME_MS = 60 * 60 * 1000;
+
 /** 后台执行的最小结果契约；两种后端（executeTool / 接住的内置定义）都归一到这里。 */
 interface JobOutcome {
 	result: ToolOutcome["result"];
@@ -126,6 +129,8 @@ interface LiveJob extends BgJob {
 /** 测试缝：让单测替换内置 bash 的构造，不真的起进程。 */
 export interface RegisterPiBgOptions {
 	createBash?: (cwd: string) => ToolDefinition;
+	/** 测试缝：缩短 1 小时硬上限；生产不传。 */
+	maxTaskRuntimeMs?: number;
 }
 
 export default function piBg(pi: ExtensionAPI): void {
@@ -172,9 +177,21 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 	const nestedCalls = new Set<string>();
 	/** 晋升那一行的原始 partial 结果，只给 TUI 渲染用，不进 transcript。 */
 	const promotedRows = new Map<string, AgentToolResult<any>>();
+	/** 有限任务的硬上限；service 任务不受影响。 */
+	const maxTaskRuntimeMs = options.maxTaskRuntimeMs ?? TASK_MAX_RUNTIME_MS;
 
-	// 让 pi-herdr-agent 的空闲销毁看到本进程还有在跑的后台任务：销毁进程等于把它们一起扔掉。
-	registerBusyProbe("pi-bg", () => runningJobs(jobs).length > 0);
+	/** 把当前 bg 快照发到活动状态总线；service 不计入 working，但仍算保活。 */
+	const publishActivity = (): void => {
+		const running = runningJobs(jobs);
+		publishBg(pi, {
+			running: running.filter((job) => job.service !== true).length,
+			services: running.filter((job) => job.service === true).length,
+		});
+	};
+
+	// 消费者用 hello 请求快照；来源变化时主动发布。
+	onActivityHello(pi, publishActivity);
+	publishActivity();
 
 	// 嵌套判定：`tool_call` 的 parentToolCallId 是权威来源，id 形状是兜底。
 	pi.on("tool_call", (event) => {
@@ -193,6 +210,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		for (let index = jobs.length - 1; index >= 0; index -= 1) {
 			if (jobs[index]!.status !== "running") jobs.splice(index, 1);
 		}
+		publishActivity();
 		if (registered) return;
 		registered = true;
 		registerTools();
@@ -207,6 +225,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			job.status = "killed";
 			job.controller.abort();
 		}
+		publishActivity();
 	});
 
 	function readBudgetMs(): number {
@@ -222,6 +241,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		if (job.status !== "running") return;
 		job.status = reason;
 		job.controller.abort();
+		publishActivity();
 	}
 
 	function deliver(job: LiveJob): void {
@@ -254,6 +274,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		input: Record<string, unknown>,
 		startedAt: number,
 		controller: AbortController = new AbortController(),
+		service = false,
 	): LiveJob {
 		const job: LiveJob = {
 			id: newJobId((id) => jobs.some((candidate) => candidate.id === id)),
@@ -264,18 +285,34 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			startedAt,
 			status: "running",
 			controller,
+			service,
 		};
 		jobs.push(job);
 		pruneFinished(jobs, KEEP_FINISHED);
+		publishActivity();
 		return job;
 	}
 
 	/** 把一次执行挂到任务上：结束时落状态、叫醒等待者或回传。 */
-	function launch(job: LiveJob, run: () => Promise<JobOutcome>): LiveJob {
+	function launch(job: LiveJob, run: () => Promise<JobOutcome>, maxRuntimeMs = 0): LiveJob {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		if (maxRuntimeMs > 0) {
+			timer = setTimeout(() => {
+				if (job.status !== "running") return;
+				job.timedOut = true;
+				job.controller.abort();
+			}, Math.max(1, maxRuntimeMs));
+			timer.unref?.();
+		}
 		void (async () => {
 			try {
 				const outcome = await run();
 				if (job.status === "killed") return;
+				if (job.timedOut) {
+					job.status = "failed";
+					job.output = piBgPrompt.results.hardTimeout();
+					return;
+				}
 				job.output = resultText(outcome.result) || job.output;
 				job.exitCode = exitCodeOf(outcome.result);
 				job.fullOutputPath = job.fullOutputPath ?? fullOutputPathOf(outcome.result);
@@ -284,9 +321,11 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			} catch (error) {
 				if (job.status === "killed") return;
 				job.status = "failed";
-				job.output = errorMessage(error);
+				job.output = job.timedOut ? piBgPrompt.results.hardTimeout() : errorMessage(error);
 			} finally {
+				if (timer !== undefined) clearTimeout(timer);
 				job.durationMs = Date.now() - job.startedAt;
+				publishActivity();
 				// 被 kill 的任务不回传：动手的人已经拿到 bg_ops kill 的结果
 				if (job.status === "done" || job.status === "failed") deliver(job);
 			}
@@ -297,11 +336,20 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 	/**
 	 * 起一个后台任务并立刻返回。`run` 只受我们自己的 controller 约束，
 	 * 与发起它的 tool call 的生命周期无关（父轮 Esc 不会连坐）。
+	 *
+	 * `service` 任务不受 1 小时硬上限约束，也不计入 working；它仍然占用并发名额，
+	 * 结束后同样回传结果。
 	 */
-	function start(kind: BgKind, label: string, input: Record<string, unknown>, run: (signal: AbortSignal) => Promise<JobOutcome>): LiveJob | null {
+	function start(
+		kind: BgKind,
+		label: string,
+		input: Record<string, unknown>,
+		run: (signal: AbortSignal) => Promise<JobOutcome>,
+		service = false,
+	): LiveJob | null {
 		if (runningJobs(jobs).length >= MAX_RUNNING) return null;
-		const job = newJob(kind, "start", label, input, Date.now());
-		return launch(job, () => run(job.controller.signal));
+		const job = newJob(kind, "start", label, input, Date.now(), new AbortController(), service);
+		return launch(job, () => run(job.controller.signal), service ? 0 : maxTaskRuntimeMs);
 	}
 
 	/**
@@ -389,11 +437,16 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			job.output = resultText(partial) || undefined;
 			job.fullOutputPath = fullOutputPathOf(partial);
 			job.truncation = truncationOf(partial);
-			launch(job, async () => {
-				const value = await runPromise;
-				if ("error" in value) throw value.error;
-				return value.outcome;
-			});
+			// 晋升出来的任务同样是有限任务；1 小时从原始调用开始算，不是从晋升开始。
+			launch(
+				job,
+				async () => {
+					const value = await runPromise;
+					if ("error" in value) throw value.error;
+					return value.outcome;
+				},
+				Math.max(1, maxTaskRuntimeMs - (Date.now() - startedAt)),
+			);
 
 			const ran = elapsedText(Date.now() - startedAt);
 			const activity =
@@ -461,16 +514,17 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				description: piBgPrompt.declarations.bashBg.description,
 				// 守则不挂在这里：守则不分工具，统一挂在 bg_ops 上（见下方 bg_ops 注册）。
 				promptSnippet: piBgPrompt.system.snippets.bashBg,
-				// 直接复用内置工具的 schema：pi 给 bash 加参数时这里自动跟上
-				parameters: bash.parameters,
+				// 直接复用内置工具的 schema，再补一个 service 参数：pi 给 bash 加参数时这里自动跟上
+				parameters: withServiceParameter(bash.parameters),
 				prepareLoadout: hideWhenUnavailable("bash", "bash_bg"),
 
 				async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-					const input = params as { command: string; timeout?: number };
-					const job = start("bash", summarizeLabel(input.command), { ...input }, async (signal) => {
-						const outcome = await ctx.executeTool("bash", input, { signal });
+					const input = params as { command: string; timeout?: number; service?: boolean };
+					const { service, ...commandInput } = input;
+					const job = start("bash", summarizeLabel(input.command), { ...commandInput }, async (signal) => {
+						const outcome = await ctx.executeTool("bash", commandInput, { signal });
 						return { result: outcome.result, isError: outcome.isError };
-					});
+					}, service === true);
 					if (!job) return limited();
 					return startedReply(job);
 				},
@@ -488,15 +542,16 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				description: piBgPrompt.declarations.codemodeBg.description,
 				// 守则同样统一挂在 bg_ops 上。
 				promptSnippet: piBgPrompt.system.snippets.codemodeBg,
-				parameters: codemodeBackend.parameters,
+				parameters: withServiceParameter(codemodeBackend.parameters),
 				prepareLoadout: hideWhenUnavailable("codemode", "codemode_bg"),
 
 				async execute(toolCallId, params, _signal, _onUpdate, ctx) {
-					const input = params as { code: string };
-					const job = start("codemode", summarizeLabel(input.code), { ...input }, async (signal) => {
-						const result = await codemodeBackend.execute(toolCallId, input, signal, undefined, ctx);
+					const input = params as { code: string; service?: boolean };
+					const { service, ...scriptInput } = input;
+					const job = start("codemode", summarizeLabel(input.code), { ...scriptInput }, async (signal) => {
+						const result = await codemodeBackend.execute(toolCallId, scriptInput, signal, undefined, ctx);
 						return { result, isError: result.isError === true };
-					});
+					}, service === true);
 					if (!job) return limited();
 					return startedReply(job);
 				},
@@ -523,6 +578,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					codemodeBackend !== undefined,
 					guidelineThreshold,
 				),
+				piBgPrompt.system.guidelines.service,
 				piBgPrompt.system.guidelines.bgOpsWait,
 			],
 			parameters: Type.Object({
@@ -776,6 +832,20 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 }
 
 // ─── 启用联动 ───
+
+/** 在内置工具 schema 上补一个可选的 service 参数；不改原 schema 对象。 */
+function withServiceParameter(schema: any): any {
+	if (!schema || typeof schema !== "object") return schema;
+	const properties = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+	if (Object.prototype.hasOwnProperty.call(properties, "service")) return schema;
+	return {
+		...schema,
+		properties: {
+			...properties,
+			service: { type: "boolean", description: piBgPrompt.declarations.service.description },
+		},
+	};
+}
 
 /**
  * 内置工具离开 active 集合时，把本工具从请求的声明里移除。

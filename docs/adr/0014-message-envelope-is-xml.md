@@ -1,5 +1,7 @@
 # 消息信封：<agent_message> + <content> + <note> + type
 
+> **部分被取代**：消息类型与台账计数的 `task` / 按条递减已由 [ADR-0016](0016-reply-duty-and-event-driven-ledger.md) 取代（`ask` / `send` / `reply`，两条账各一条）。信封结构、`<content>` 缩进与 `<note>` 机制仍然有效。
+
 ## 背景
 
 在 [ADR-0012](0012-agent-replies-are-sends.md) 之后，消息是「`<agent id "name">` 首行 + 正文 + 末尾 `<reply>` 一块」：三段平铺，没有共同的根，模型要自己拼「谁发的、这算不算一条完整消息」。同时「等回信」台账无法分辨对方发来的是一条新活还是一条回信，只能收到任何消息就销账，导致「发两条、只回一条」被当成已回。

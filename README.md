@@ -21,12 +21,12 @@ node --test tests/*.test.ts
 |------|------|
 | [pi-balance](extensions/pi-balance.ts) | 查询 AI 模型提供商余额/额度（支持 DeepSeek、Moonshot、OpenRouter、OpenAI Codex、OpenCode Go、智谱 GLM）；`/balance` 列支持的 Provider，`/balance all` 查全部，`/balance <provider>` 查单个 |
 | [pi-notify](extensions/pi-notify.ts) | 任务完成后发送桌面通知（支持 iTerm2、Kitty、Ghostty、WezTerm、Windows Terminal）；需 Pi ≥ 1.3.0 |
-| [pi-title](extensions/pi-title.ts) | Agent 运行时在窗口标题显示旋转动画，结束后恢复原标题；herdr 环境（两代）不修改窗口标题，`/name` 更名与会话启动（resume / `/reload` / 切换会话）时同步重命名所在标签（旧 herdr 经 CLI 直接寻址，herdr app 经 herdr-app CLI ls 寻址）；进程内子 agent 会话（ctx.mode 非 "tui"）不参与标题与标签管理 |
+| [pi-title](extensions/pi-title.ts) | Agent 运行时在窗口标题显示旋转动画（跟随 `taskWorking`：有限 bg、待触发 cron、working 子代理也算），结束后恢复原标题；herdr 环境（两代）不修改窗口标题，`/name` 更名与会话启动（resume / `/reload` / 切换会话）时同步重命名所在标签（旧 herdr 经 CLI 直接寻址，herdr app 经 herdr-app CLI ls 寻址）；进程内子会话（ctx.mode 非 "tui"）不参与标题与标签管理 |
 | [pi-token-stats](extensions/pi-token-stats.ts) | 统计 Token 用量（`/token`），写入 SQLite，按天/模型出图；`/token rate [1h]` 看时间窗内所有模型的速率（每个模型一行，最近用过的在前）；两块报告文案统一英文；footer 状态行里插入最近一次响应的首字时间与输出速率（`R1.5M 0.9s 42t/s CH97.1%`） |
 | [pi-context](extensions/pi-context.ts) | `/context` 触发一次空转请求，导出这次请求的系统提示词与工具声明（含 codemode 动态描述），两者同源 |
 | [pi-cron](extensions/pi-cron.ts) | 进程级 cron job：`cron` 工具（create / list / delete）按 cron 表达式反复把一段 prompt 交给 agent；人工入口是 `/cron [间隔] [once] <prompt>`（省略间隔按 `15m`）、`/cron list`、`/cron delete [id]` |
 | [pi-btw](extensions/pi-btw.ts) | 顺带分派：仅在 herdr / herdr app 环境注册 `/btw [消息]`，新开一个标签，fork 当前会话启动 pi，可把消息作为首条消息递交；本轮还在跑时先把 fork 源截到上一个完整轮次，避免新会话继承半截 turn（见 [ADR-0008](docs/adr/0008-btw-forks-at-turn-boundary.md)） |
-| [pi-bg](extensions/pi-bg.ts) | 后台运行：`bash_bg` / `codemode_bg` 立即返回，结束后把结果作为消息回发；前台 `bash` / `codemode` 超过等待预算（默认 3 分钟）自动转成后台任务；`bg_ops` 工具（list / show / kill）与 `/bg` 命令查看/终止，并与内置工具的启用状态联动 |
+| [pi-bg](extensions/pi-bg.ts) | 后台运行：`bash_bg` / `codemode_bg` 立即返回，结束后把结果作为消息回发；普通任务 1 小时硬上限，`service: true` 常驻服务不设上限、不计入 working；前台 `bash` / `codemode` 超过等待预算（默认 3 分钟）自动转成后台任务；`bg_ops` 工具（list / show / kill）与 `/bg` 命令查看/终止，并与内置工具的启用状态联动 |
 | [pi-herdr-agent](extensions/pi-herdr-agent.ts) | 用 herdr-core（hc）的终端树跑子 agent：`agent` 拉起、`agent_ops` 管理（list / send / kill），消息进来一律交给 pi 插入当前轮（不吞、不排队）；回信由 agent 自己 `send`，扩展不代发；`/agent list` 显示 agent 树；仅 herdr app + hc 环境生效 |
 | [pi-progress](extensions/pi-progress.ts) | 长任务进展：`progress` 工具让模型用一句话报告当前阶段，显示在输入框上方的 widget（每条带 `HH:MM`，最新一条有 `▌` 强调条，当前轮次最多 5 条），下次轮次开始时清空；`/progress` 按轮次列出本会话全部记录（含历史轮次）；子代理照常注册 |
 
@@ -141,7 +141,7 @@ node --test 'tests/pi-context.test.ts'
 
 ### 标题与 herdr 标签
 
-进程内子 agent（如 `@tintinweb/pi-subagents`）会在同一进程里为子会话重新加载扩展，并触发各自的 `agent_start` / `session_info_changed` 事件。pi-title 只认 `ctx.mode === "tui"` 的主会话：子会话不参与标题动画，子会话的更名也不会改写 herdr 标签。
+进程内子会话会在同一进程里重新加载扩展，并触发各自的 `agent_start` / `session_info_changed` 事件（`ctx.mode` 不是 `"tui"`）。pi-title 只认 `ctx.mode === "tui"` 的主会话：子会话不参与标题动画，子会话的更名也不会改写 herdr 标签。
 
 两代 herdr 环境下都不修改窗口标题；`/name` 更名会话时同步重命名 pi 所在标签，两代都支持，寻址方式不同：
 
@@ -155,7 +155,7 @@ node --test 'tests/pi-context.test.ts'
 - **长度硬限制 20 列**（中文 1 字 = 2 列，即中文 ≤ 10 字 / 英文 ≤ 20 字符）：提示词只是软约束，实测会超；herdr app 的 tab 条最多 170px、侧边栏行最多 200px（带 `·` 细节时 120px），超了就变省略号，所以代码里再截一次。
 - **会话名永远优先**：`/name`、`--name` 启动的会话连模型都不调用；会话名被清空（`session_info_changed` 带 `undefined`）后 tab 回序号，已经花掉的自动命名机会不再补。
 - **只认新建会话**：判据是会话里还没有真人消息（不能只看 `session_start` 的 reason——`pi -c` 的启动事件也是 `startup`），且不是 `fork`；resume / fork / reload 出来的有历史的会话不回溯命名，tab 保持原样。
-- **子 agent 不参与**：进程内子 agent 的 `ctx.mode` 不是 `tui`；herdr-agent 拉起的子 agent 是独立进程，靠注入的 `PI_AGENT_ID` 认出来——它们的 tab 名由拉起方的 `--name` 决定。
+- **子 agent 不参与**：进程内子会话的 `ctx.mode` 不是 `tui`；herdr-agent 拉起的子 agent 是独立进程，靠注入的 `PI_AGENT_ID` 认出来——它们的 tab 名由拉起方的 `--name` 决定。
 - **一次触发内最多试 3 次**（0s / 1s / 3s 退避），全失败就放弃；生成期间被 `/name` 抢先则丢弃结果。
 - **只是显示**：自动标题不写会话名、不进 `/resume` 列表；更名失败（窗口没开）静默放弃。斜杠命令、扩展投递的消息（pi-cron、herdr-agent peer）不算「第一条人类消息」。
 - 旧 herdr 不参与：它未命名的标签里已经有终端标题（含 cwd）。
@@ -211,7 +211,8 @@ node --test 'tests/herdr.test.ts' 'tests/pi-btw.test.ts' 'tests/session-snapshot
 
 - **TUI 回显与内置 bash 工具一致**：完成消息卡片、`bg_ops show` 的工具结果、`/bg show` 的卡片，折叠时都只画最后 5 个视觉行（按终端宽度折行后的行）并在顶部提示 `ctrl+o to expand`；输出被内置工具截断时，正文末尾的脚注改画成 `[Full output: … Truncated: showing X of Y lines]` 一行。模型看到的正文不变：`bash_bg` 继承内置 bash 的尾部截断，`codemode_bg` 继承 codemode 的 token 截断。实现集中在 `lib/tui/visual-tail.ts`。
 - 启动返回只有一行 `bg_ops b3f1a2c4 started in background.`，完整结果**不**出现在 tool result 里，而是任务结束时以自定义消息 `pi-bg` 回传：头行 `[bg_ops b3f1a2c4] bash_bg · npm test — done · exit 0 · 12s`，空行后是内置工具的原样输出（空输出为 `(no output)`）。
-- 回传走 `pi.sendMessage(..., { deliverAs: "steer", triggerTurn: true })`：不打断当前 LLM 调用，当前 turn 的工具跑完、下次调用前投递；agent 空闲时立刻起一轮。与 [@tintinweb/pi-subagents](https://www.npmjs.com/package/@tintinweb/pi-subagents) 的后台 Agent 同一通道。
+- 回传走 `pi.sendMessage(..., { deliverAs: "steer", triggerTurn: true })`：不打断当前 LLM 调用，当前 turn 的工具跑完、下次调用前投递；agent 空闲时立刻起一轮。
+- **有限任务 1 小时硬上限**：`bash_bg` / `codemode_bg` 的普通任务最多跑 1 小时，到点中止并按失败回传；前台晋升的任务从原始调用开始算同一小时。`service: true` 表示常驻服务，没有这个上限，也不计入活动状态的 working；它仍然占用并发名额、结束后照常回传。
 - 后台任务受**自己的** `AbortController` 约束。发起它的 tool call 被 Esc 中断不会连坐杀掉后台任务。
 - **前台自动转后台**：模型直接调用 `bash` / `codemode` 时，超过等待预算还没结束，就把执行中的命令/脚本转成后台任务、立刻把控制权交还模型，进程/沙箱**不重启**。返回 `bash promoted to bg_ops b3f1a2c4 after 5m00s. Still running, last output 1m42s ago.`，之后按后台任务同一套回传。为什么可以覆盖内置工具、以及这条能力的退场条件，见 [ADR-0010](docs/adr/0010-foreground-budget-promotes-to-bg.md)。
   - 只发生在模型直接调用那一层：脚本里的 `tools.bash`、`bash_bg` 的委托都是嵌套调用，永不转后台，返回形状与内置逐字一致。
@@ -237,17 +238,17 @@ node --test 'tests/pi-bg.test.ts'
 
 ### 子 agent（herdr-agent）
 
-用 herdr-core（hc）的终端树替代进程内子 agent：每个 agent 都是 headless hc 终端里一个**交互式 pi** 进程，herdr-app 把它挂在父 tab 下当 sub-agent 显示（`agent.focus` 可临时给它一个 pane），pi 退出即销毁终端。只在 herdr app + hc 环境注册（`HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET` 都在）。设计取舍见 [ADR-0007](docs/adr/0007-herdr-subagents-live-in-hc-terminal-tree.md)。
+子 agent 跑在 herdr-core（hc）的终端树里：每个 agent 都是 headless hc 终端里一个**交互式 pi** 进程，herdr-app 把它挂在父 tab 下当 sub-agent 显示（`agent.focus` 可临时给它一个 pane），pi 退出即销毁终端。只在 herdr app + hc 环境注册（`HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET` 都在）。设计取舍见 [ADR-0007](docs/adr/0007-herdr-subagents-live-in-hc-terminal-tree.md)；活动状态、OSC 适配与 bg/cron 门禁见 [ADR-0017](docs/adr/0017-activity-state-and-osc-status.md)；字段与组合速查见 [activity-state-model](docs/activity-state-model.md)。
 
 两个工具：
 
 - `agent { prompt, name?, model?, thinking?, resume?, destroy_time? }`：拉起子 agent，等 pi 就绪且 prompt 送达后返回 id / name，不等结果。`name` 是 hc 终端名（侧边栏显示），1–32 位 `[a-z0-9._-]`、活终端间唯一，非法或重名直接报错；省略用 agent id。`model` / `thinking` 省略时继承父 agent 当前值。答案不会自动回来：子 agent 要用 `agent_ops send` 发给你。`destroy_time` 控制空闲销毁（见下文），默认 180 秒，`0` 表示永不销毁。
-- `agent_ops { action, id?, message?, type? }`：`list`（只看得到自己、一级父、一级子、兄弟）、`send`（发给任意 agent，派活与回信都用它；`type` 取 `task`（默认）或 `reply`，不检查对方状态）、`kill`（只能结束自己的后代；先发 ctrl+d 请它自己退出，宽限内没走再硬杀）。派发规则见下。
+- `agent_ops { action, id?, message?, type? }`：`list`（只看得到自己、一级父、一级子、兄弟）、`send`（发给任意 agent，派活与回信用它；`type` 取 `ask`（默认，要回）、`send`（不用回）或 `reply`（回答），不检查对方状态）、`kill`（只能结束自己的后代；先发 ctrl+d 请它自己退出，宽限内没走再硬杀）。派发规则见下。
 
 消息格式：
 
 ```xml
-<agent_message from="183afa" name="sum-check" type="task">
+<agent_message from="183afa" name="sum-check" type="ask">
   <content>
     正文
   </content>
@@ -257,7 +258,7 @@ node --test 'tests/pi-bg.test.ts'
 </agent_message>
 ```
 
-`type` 是 `task` / `reply` / `notice`；只有 `task` 带 `<note>`。正文统一缩进 4 格，解析时剥回。设计取舍见 [ADR-0014](docs/adr/0014-message-envelope-is-xml.md)。
+`type` 是 `ask` / `send` / `reply` / `notice`：`ask` 要回、`send` 不用回、`reply` 回答、`notice` 只由扩展发。只有 `ask` 带 `<note>`。正文统一缩进 4 格，解析时剥回。设计取舍见 [ADR-0014](docs/adr/0014-message-envelope-is-xml.md) 与 [ADR-0016](docs/adr/0016-reply-duty-and-event-driven-ledger.md)。
 
 TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加粗紫色 `agent_message` 标签 + `← 名字 (id) · 类型` 头行，正文顶格；超过 4 行折叠成 `… N more lines · ctrl+o`，按 ctrl+o 展开。出站的 `agent_ops send` 同理：加粗 `agent_ops send <id>` 头行，消息内容写在下面，超过 3 行折叠。
 
@@ -271,16 +272,16 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 
 约束：
 
-- **派发**：我不再区分发送方。收到的 agent 消息一律原样交给 pi：空闲就起一轮，忙就按 pi 的 steering / follow-up 模式插进当前轮；扩展不吞消息、不排队、不合并。收工时扩展一条消息也不发：回不回、回给谁，由 agent 自己用 `send` 决定。设计取舍见 [ADR-0012](docs/adr/0012-agent-replies-are-sends.md) 与 [ADR-0013](docs/adr/0013-inbound-messages-are-inserted-not-queued.md)。
-- **等回信**：给某个 agent 发消息记一笔账（同一目标只记一笔），收到任意一条 `type="reply"` 就整笔销掉——对方常把几条任务合成一条结论回；`task` 是新活，不销账。每 10 秒查一次它整棵子树的存活，子树全退了账还没清，就给本地 agent 补一条 `<agent_message … type="notice">It exited without replying.</agent_message>`。它停住（`idle` / `done`）时也补一条，同一笔账只补一次，cron 再次唤醒不复位。
+- **派发**：收到 agent 消息一律原样交给 pi：空闲就起一轮，忙就按 pi 的 steering / follow-up 模式插进当前轮；扩展不吞消息、不排队、不合并。收工时如果自己还欠着 `ask` 的回信：先用 `agent_before_settle` 提醒自己一次并续一轮，仍不回就给对方补一条 `type="notice"`。设计取舍见 [ADR-0012](docs/adr/0012-agent-replies-are-sends.md)、[ADR-0013](docs/adr/0013-inbound-messages-are-inserted-not-queued.md) 与 [ADR-0016](docs/adr/0016-reply-duty-and-event-driven-ledger.md)。
+- **等回信**：发出的 `ask` 记一笔（同一目标一条）；收到任意一条 `reply` 或对方的 `notice` 就整笔销掉；`send` 是单向消息，不记账。A 只订阅 hc 事件，不轮询：`blocked` / `error` 发提醒，`finished` / `removed` 核一次并补 `It exited without replying.`；`idle` / `done` 的停住提醒归对方自己（`agent_before_settle`）。收工前的催回信在 TUI 里显示为 `reply_reminder` 卡片；通知先发成功再销账，发不出去留账，等下一次事件再试。
 - **空闲销毁**：子 agent 在 settle 之后开始计时，安静满 `destroy_time`（默认 180 秒）就自己 `ctx.shutdown()`，pi 退出后 hc 按 `rm: true` 删掉终端；会话文件仍在磁盘上，按 id `resume` 就能回来。`0` 表示永不销毁。
-- 只有「安静」才计时：还有活的子终端、运行中的后台任务（pi-bg）、进程内子 agent（pi-subagents）、cron job（pi-cron），都不算；中间两项经 `lib/activity.ts` 的忙探测登记表汇总，没加载的扩展按「不忙」处理。任何新入站（`send` / 人打字 / cron 投递）立即清零。
+- 只有「安静」才计时：活动状态的 `keepAlive` 为假——没有 bg（任务或 service）、没有 cron 排期、没有活着的子终端。来源经 `pi.events` 汇总到 `lib/activity.ts`；没加载的扩展按「没有活动」处理。任何新入站（`send` / 人打字 / cron 投递）立即清零。
 - 每 30 秒一拍检查，销毁最多迟到一拍；`hc.list` 读不到时按「忙」处理。一个 `destroy_time: 0` 的子 agent 会永久钉住父 agent（父永远有子），要收尾就用 `kill` 或删 cron。
 - 树深最多三层（root → 子 → 孙），深度 2 的 agent 不再注册 `agent`。
 - resume 不允许换模型 / 思考级别：传了与会话记录不一致的值直接报错（避免缓存整体未命中）。
 - `kill` 只允许自己的后代；它先发 `ctrl+d`（每下宽限 5 秒，最多两下），宽限内没退出才 `hc.kill` 硬杀。root 正常退出时递归清理直接子 agent；硬崩溃留下的孤儿在 `list` 里标 `orphan`。
 - 拉起时 `no_notify: true`：hc 的 note 不进消息通道；消息只有 agent 之间的 `send`。
-- 子 agent settle 时把 pi 内置 reporter 的 OSC `state=done` 在 stdout 层改写成 `state=idle`：hc 侧只看到 `working → idle`，不留下 done（根 agent 不受影响）。
+- 子 agent settle 时保留 pi 内置 reporter 的原生 OSC `done`；herdr app 的 agents mod 会把没有 pane 的子 agent 显示成 `idle`（结果已交给父代理，父代理的 `done` 才是新闻），有 pane 的子 agent 保留自己的 `done`。扩展不再改写 stdout。
 - 中止（Esc）时没有「待办队列」这种东西，下一条消息进来才会重新开工；对方挂了会收到扩展补的 `type="notice"` 消息（见下文「等回信」）。
 
 回归测试：
@@ -293,7 +294,7 @@ node --test 'tests/pi-herdr-agent.test.ts'
 
 pi-notify 仅在交互 TUI 模式发通知，RPC/JSON/print 等非交互模式下静默。
 
-主 agent 因 [@tintinweb/pi-subagents](https://www.npmjs.com/package/@tintinweb/pi-subagents) 的进程内子 agent 仍在运行或排队而停下等待时（同样触发 `agent_settled`），不发通知——只有真正完成才通知。探测实现在 `lib/subagents.ts`：注册表取不到时（未安装、被过滤、形状变化）一律按没有子 agent 处理，照常通知。作为 herdr 子 agent 运行的会话（有 `PI_AGENT_ID`）同样不通知：它的一轮结束不是人在等的那件事。
+settle 之后如果任务级 `taskWorking` 仍为真（还有有限 bg 任务、待触发的 cron、正在工作的子代理），不发通知——这些活结束会再起一轮，等真正空闲时再提示。`service` 后台进程和 idle 子代理不计入 `taskWorking`，不压住父代理的通知。作为 herdr 子 agent 运行的会话（有 `PI_AGENT_ID`）同样不通知：它的一轮结束不是人在等的那件事。
 
 在两代 [herdr](https://herdr.dev) 终端环境中（旧 herdr 注入 `HERDR_ENV=1`，或 herdr-core 注入 `HC_TERMINAL_ID`）默认启用；如需在 herdr 中禁用，在 settings.json 中配置：
 
@@ -326,8 +327,8 @@ pi-notify 仅在交互 TUI 模式发通知，RPC/JSON/print 等非交互模式�
 | `lib/hc.ts` | herdr-core 的 JSON-RPC 客户端（命名管道、一行一条） |
 | `lib/agent-protocol.ts` | agent 消息信封（XML 拼装/解析）与名称校验（纯函数） |
 | `lib/tui/` | 全部 TUI 渲染：消息卡片、`agent_ops` / `progress` 工具行、`progress` 进展 widget 与 `/progress` 卡片、`/agent list` 树卡片、`/bg` 任务卡片、备注行；规范见 `docs/tui.md` |
-| `lib/subagents.ts` | pi-subagents 注册表的子 agent 存活探测 |
-| `lib/activity.ts` | 进程级忙探测登记表：pi-bg / pi-cron 各自登记，pi-herdr-agent 汇总 |
+| `lib/activity.ts` | 进程级活动状态：pi-bg / pi-cron / pi-herdr-agent 经 `pi.events` 发布，派生 `oscWorking` / `busyForCron` / `taskWorking` / `keepAlive` |
+| `lib/program-status.ts` | OSC 7501 输出适配器：活动状态期间把内核的 `done` / `idle` 压成 `working`，空闲后补写原状态 |
 | `lib/cron/schedule.ts` | cron 表达式解析、下次触发、间隔换算（纯函数） |
 | `lib/cron/presentation.ts` | 排期的人类可读化与触发 prompt 包装 |
 | `lib/bg/jobs.ts` | 后台任务表：上限、淘汰、id 分配（纯函数） |

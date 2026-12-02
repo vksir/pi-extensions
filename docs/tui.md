@@ -11,6 +11,7 @@
 | 文件 | 展示位置 |
 |---|---|
 | `lib/tui/agent-message.ts` | transcript 里的自定义消息卡片（`pi.sendMessage` + `registerMessageRenderer`） |
+| `lib/tui/reply-reminder.ts` | 收工前催回信的提醒卡片（`agent_before_settle` 的 `custom_message` + `registerMessageRenderer`） |
 | `lib/tui/bg-message.ts` | pi-bg 的完成消息卡片（`pi.sendMessage` + `registerMessageRenderer`） |
 | `lib/tui/bg-tools.ts` | `bash_bg` / `codemode_bg` / `bg_ops` 的调用行与结果行（`renderCall` / `renderResult`） |
 | `lib/tui/visual-tail.ts` | 尾部预览组件：与内置 bash 工具结果同款的折叠（最后 5 个视觉行 + 展开提示） |

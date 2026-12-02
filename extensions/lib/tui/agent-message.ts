@@ -116,7 +116,7 @@ export const agentMessageRenderer: MessageRenderer<AgentMessageDetails> = (messa
 	const body = details?.body ?? (typeof message.content === "string" ? message.content : "");
 	const from = details?.from ?? "?";
 	const who = details?.name ? `${details.name} (${from})` : from;
-	const kind = details?.type ?? "task";
+	const kind = details?.type ?? "ask";
 
 	const label = theme.fg("toolTitle", theme.bold("agent_message"));
 	const head = `${label}  ${theme.fg("muted", `← ${who}`)}${theme.fg("dim", ` · ${kind}`)}`;

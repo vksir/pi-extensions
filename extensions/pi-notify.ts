@@ -9,17 +9,17 @@
  *
  * Requires pi >= 1.3.0 (agent_settled 事件携带 aborted 字段)。
  *
- * 主 agent 因 @tintinweb/pi-subagents 的进程内子 agent 仍在运行或排队而停下
- * 等待时，同样会触发 agent_settled，此时不算完成，不发通知（见 lib/subagents.ts）。
- * 作为 herdr 子 agent 运行的会话（有 PI_AGENT_ID）也不发：它的一轮结束不是人
+ * settle 之后如果任务级 `taskWorking` 仍为真（有限 bg 任务、待触发的 cron、
+ * 正在工作的子代理），不发通知；这些活结束会再起一轮，等真正空闲时再提示。
+ * 作为 herdr 子 agent 运行的会话（有 PI_AGENT_ID）不发：它的一轮结束不是人
  * 在等的那件事，通知只会变成噪音。
  */
 
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createActivityView } from "./lib/activity.ts";
 import { inHerdrEnv } from "./lib/herdr.ts";
 import { readExtensionSettings } from "./lib/settings.ts";
-import { hasRunningSubagents } from "./lib/subagents.ts";
 import { basename } from "./lib/text.ts";
 
 /** settings.json 中 "pi-notify" 键下的扩展配置 */
@@ -92,11 +92,14 @@ function notify(title: string, body: string): void {
 // ─── 扩展入口 ───
 
 export default function (pi: ExtensionAPI) {
+	// 视图先于本扩展的 agent_settled handler 创建：settle 时 `run` 已落成 false。
+	const activity = createActivityView(pi);
 	// 两代 herdr 都算，判定规则统一在 lib/herdr
 	const inHerdr = inHerdrEnv();
 	// getSettings 是 action 方法，工厂加载阶段不可用；首次通知时读取一次并缓存，
 	// pi 重启或 /reload 重新加载扩展后缓存自动重建
 	let settings: Required<PiNotifySettings> | undefined;
+	let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 
 	// pi >= 1.3.0：agent_settled 事件自带 aborted 字段，无需再通过 agent_end + ctx.signal 跟踪
 	pi.on("agent_settled", async (event, ctx) => {
@@ -105,14 +108,25 @@ export default function (pi: ExtensionAPI) {
 		if (event.aborted || ctx.mode !== "tui") return;
 		// herdr 子 agent 会话的一轮结束不面向人，不通知
 		if (process.env.PI_AGENT_ID?.trim()) return;
-		// 主 agent 停下来等进程内子 agent（运行或排队）也会 settle，这不是完成，
-		// 不通知；注册表取不到时按没有子 agent 处理，照常通知
-		if (hasRunningSubagents()) return;
 		settings ??= readSettings(pi);
 		// { "pi-notify": { "disable": true } } 整体禁用；
 		// { "pi-notify": { "disableInHerdr": true } } 仅禁用 herdr 环境（herdr 环境默认启用）
 		if (settings.disable) return;
 		if (inHerdr && settings.disableInHerdr) return;
-		notify(getTitle(), "Task Completed");
+		// 等 settle 的所有 handler 与活动视图落定：cron / bg 可能立刻起下一轮。
+		if (notifyTimer !== undefined) clearTimeout(notifyTimer);
+		notifyTimer = setTimeout(() => {
+			notifyTimer = undefined;
+			if (activity.state.taskWorking) return;
+			notify(getTitle(), "Task Completed");
+		}, 0);
+		notifyTimer.unref?.();
+	});
+
+	pi.on("session_shutdown", () => {
+		if (notifyTimer !== undefined) {
+			clearTimeout(notifyTimer);
+			notifyTimer = undefined;
+		}
 	});
 }

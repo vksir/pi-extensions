@@ -112,14 +112,34 @@ _Avoid_: 会话级、session-only、durable、持久化
 当前进程中全部 cron job 的集合，是 `cron` 工具与 `/cron` 命令共同的真相来源。
 _Avoid_: 任务清单、调度表、registry
 
+### 活动状态（lib/activity.ts）
+
+**活动状态 (activity state)**：
+本进程的 run、bg、cron、子终端的统一快照，经 `pi.events` 由来源扩展发布，消费者用 `createActivityView()` 订阅。它不是 OSC，也不是 globalThis 探针。
+
+**oscWorking**：
+父代理自己的 OSC 7501 是否应为 working：`run || bgRunning > 0 || cronPending > 0`。不含子代理。消费者：pi-herdr-agent 的 OSC 适配器。完成通知请用更宽的 taskWorking。
+
+**busyForCron**：
+cron 的唤醒门禁：`run || bgRunning > 0 || childrenWorking > 0`。不含 `cronPending`（避免自锁）、service、未来排期、idle 子终端。消费者：pi-cron。
+
+**taskWorking**：
+任务级 working：`oscWorking || busyForCron`，即 run、有限 bg、待触发 cron、正在工作的子终端。不含 service、未来排期、idle 子终端。消费者：pi-notify、pi-title。
+
+**keepAlive**：
+进程是否还有必须保住的东西：`busyForCron || bgServices > 0 || cronPending > 0 || cronScheduled > 0 || childrenLive > 0`。消费者：pi-herdr-agent 的空闲销毁。
+
+**service 任务 (service job)**：
+`bash_bg` / `codemode_bg` 带 `service: true` 的常驻进程：没有 1 小时硬上限、不参与 working，但仍占并发名额并阻止空闲销毁。
+_Avoid_: daemon、常驻任务、后台服务
+
+**OSC 7501 适配器 (program status adapter)**：
+`lib/program-status.ts` 在 stdout 上把内核的 `done` / `idle` 压成 `working`（活动状态仍为 working 时），活动结束后补写原状态；`blocked` / `error` / `clear` 放行。只在 pi-herdr-agent 的 TTY/hc 环境安装。
+
 ### 完成通知（pi-notify）
 
-**进程内子 agent (in-process subagent)**：
-@tintinweb/pi-subagents 在主 pi 进程内拉起并托管的 agent；存活状态经 `globalThis` 上 `pi-subagents:manager` 注册表查询，覆盖 running 与 queued 两种状态。
-_Avoid_: 分身、内部 agent、内嵌 agent
-
 **完成通知 (completion notification)**：
-主 agent settle 且没有进程内子 agent 在跑时发出的桌面通知；等子 agent 的 settle、herdr 子 agent 会话（有 `PI_AGENT_ID`）、中止与非交互模式一律静默。
+主 agent settle 且活动状态 `taskWorking` 为假时发出的桌面通知；有限 bg 任务、待触发的 cron 或正在工作的子代理仍在跑、herdr 子 agent 会话（有 `PI_AGENT_ID`）、中止与非交互模式一律静默。`service` 后台进程和 idle 子代理不计入 `taskWorking`。
 _Avoid_: 结束提醒、done 提示
 
 ### 顺带分派（pi-btw）
@@ -145,6 +165,10 @@ _Avoid_: 检查点、断点、checkpoint、断点续跑
 _Avoid_: 临时会话、备份会话、dump
 
 ### 标题与标签（pi-title）
+
+**标题动画 (title animation)**：
+非 herdr 终端里用 `⠂` / `⠐` 两帧轮换窗口标题，表示 agent 仍在工作。动画跟随 `taskWorking`：本进程 run、有限 bg 任务、待触发 cron、正在工作的子代理都让它继续；service、未来 cron、idle 子代理不启动。herdr 两代都不修改窗口标题。
+_Avoid_: 标题 spinner、title 动画
 
 **旧 herdr (legacy herdr)**：
 第一代 herdr 终端复用器，以 `HERDR_ENV=1` + `HERDR_TAB_ID` + `HERDR_BIN_PATH` 声明环境；标签 id 由 env 直接给出，操作走 `herdr` CLI。
@@ -203,8 +227,8 @@ agent 从空闲被一条消息叫醒，经过一个或多个模型请求（每�
 _Avoid_: 一次运行、run、回合、T、轮
 
 **herdr 子 agent (agent)**：
-由 `agent` 工具在 headless hc 终端里拉起的交互式 pi；每个都是独立进程、独立 pi 会话，按 hc 的 parent 关系组成树。与 pi-subagents 的进程内子 agent 是两种形态。
-_Avoid_: 进程内子 agent、subagent、分身、worker
+由 `agent` 工具在 headless hc 终端里拉起的交互式 pi；每个都是独立进程、独立 pi 会话，按 hc 的 parent 关系组成树。
+_Avoid_: subagent、分身、worker
 
 **agent id**：
 agent 的 6 位字母数字短码（如 `a7k2f9`），是工具参数与消息里唯一的寻址名。子 agent 的 id 在拉起时生成（与推导出的会话 id `pi-<id>` 绑定，跨 resume 不变）；根 agent 的 id 取自己会话 id 末尾 6 位（uuidv7 尾段，如 `5e6f70`），写进终端的 `pi.agent.root` label 供树里其它 agent 识别，`/new`、`/resume`、`/fork` 后随会话 id 重写；label 写不进去时退回 hc 终端地址（如 `t4m`）。
@@ -215,15 +239,19 @@ _Avoid_: 会话 id、uuid、handle、agent 名
 _Avoid_: label、别名、标题、会话名
 
 **回信 (reply)**：
-agent 收到消息后自己调用 `agent_ops send` 发回去的回应。扩展不代发、不代收、不判断一条消息该不该回。发起一条新任务与回一条消息是同一个动作，只差在模型怎么想。
+agent 收到 `ask` 后自己调用 `agent_ops send`（`type="reply"`）发回去的回答。回信责任在收件方；扩展不代发、不代收。`send` 是单向消息，不需要回。
 _Avoid_: 自动回发、回调、completion、汇报、result
 
 **等回信 (pending reply)**：
-本进程发过消息、还没收到回信的目标。同一目标只记一笔；收到任意一条 `type="reply"` 就整笔销掉（对方常把几条任务合成一条结论回），`task` 是新活、不销账。目标整棵子树都退出了账还没清，扩展补一条 `type="notice"` 消息 `It exited without replying.`，免得发消息的一方永远等下去。只在有账时每 10 秒查一次。
+本进程发出的 `ask`、还没收到 `reply` 或对方 `notice` 的目标。同一目标一条，没有计数，也不轮询。收到 reply / notice 即销；目标 `blocked` / `error` 或退出时，扩展补一条 `type="notice"` 后销，发不出去就留账等下一次事件。
 _Avoid_: 超时、TTL、watchdog、崩溃通知
 
+**欠回信 (owed reply)**：
+本进程收到的 `ask`、还没用 `type="reply"` 回答的发送方。同一发送方一条。收工时 `agent_before_settle` 追一条提醒并续一轮（每笔最多一次）；第二次收工仍不回，扩展直接给发送方发一条 `type="notice"`。
+_Avoid_: 待办、队列、backlog
+
 **轮次停止 (stopped)**：
-目标这一轮干完了（状态 `idle` / `done`），进程还在、还能 `send` 过去；记账还没销就补一条 `It stopped without replying.`，同一笔账最多报一次——cron 自行唤醒的目标会反复 `working → idle`，不能每次都报。与「退出」是两件事：停下来的 agent 收到消息会重新开工。卡弹窗与以错误收场另有通知（`blocked` / `error`），不归这一条。
+目标这一轮干完了（状态 `idle` / `done`），进程还在、还能 `send` 过去。停住不再由等待方报：收件方在 `agent_before_settle` 里自己催回信，催过仍不回才由它发 notice。与「退出」是两件事：停下来的 agent 收到消息会重新开工。卡弹窗与以错误收场归等待方的 hc 事件（`blocked` / `error`）。
 _Avoid_: 退出、结束、kill、关掉
 
 **退出 (exited)**：
@@ -235,11 +263,11 @@ _Avoid_: 停止、停了、结束
 _Avoid_: stop、terminate、shutdown、关闭工具
 
 **销毁倒计时 (destroy countdown)**：
-子 agent 空闲满 `destroy_time`（默认 180 秒）后自行退出、由 hc 删掉终端的机制；`0` 表示永不销毁。只有「安静」时才计时——还有活着的子终端、运行中的后台任务、进程内子 agent、cron job，都不算安静。任何新入站立即清零。销毁只回收终端与进程，会话文件仍在磁盘上，可按 id resume。
+子 agent 空闲满 `destroy_time`（默认 180 秒）后自行退出、由 hc 删掉终端的机制；`0` 表示永不销毁。只有「安静」时才计时——活动状态的 `keepAlive` 为假：没有 bg（任务或 service）、cron 排期、活着的子终端。任何新入站立即清零。销毁只回收终端与进程，会话文件仍在磁盘上，可按 id resume。
 _Avoid_: TTL、超时、idle timeout、GC、回收
 
 **消息信封 (agent message)**：
-agent 之间的一条消息，单一根元素 `<agent_message from="7f3a" name="reviewer" type="task">`，`type` 为 `task` / `reply` / `notice`；正文在 `<content>` 里（统一缩进 4 格，解析剥回）；`task` 再带 `<note>` 说明输出不会自动回传、要回就用 `agent_ops send`。不写发送方地址：寻址一律用 id。
+agent 之间的一条消息，单一根元素 `<agent_message from="7f3a" name="reviewer" type="ask">`，`type` 为 `ask` / `send` / `reply` / `notice`；正文在 `<content>` 里（统一缩进 4 格，解析剥回）；`ask` 再带 `<note>` 说明输出不会自动回传、要回就用 `agent_ops send`。`send` 不要求回，`notice` 只由扩展发。不写发送方地址：寻址一律用 id。
 _Avoid_: 信封、header、前缀、metadata、标记、result
 
 **会话推导 (derived session id)**：

@@ -32,18 +32,18 @@
  *
  * 空闲销毁：子 agent 在 settle 之后进入倒计时（`destroy_time`，默认 180 秒，
  * 0 = 永不），满钟后自己 `ctx.shutdown()`，pi 退出即由 hc 删掉终端；会话文件仍在磁盘上，
- * 可以按 id resume 回来。倒计时只在「安静」时走：还有活的子终端、后台任务、进程内
- * 子 agent 或 cron job 就不计时（后两者经 lib/activity.ts 的忙探测登记表汇总），任何新
- * 入站都立即清零。30 秒一拍只走本地检查；有没有活的子终端由事件快照维护，不产生 hc 调用。
+ * 可以按 id resume 回来。倒计时只在「安静」时走：还有 bg（任务或 service）、cron
+ * 排期、活着的子终端就不计时（统一读 lib/activity.ts 的 keepAlive），任何新入站
+ * 都立即清零。30 秒一拍只走本地检查；有没有活的子终端由事件快照维护，不产生 hc 调用。
  *
  * hc 连接：每个 pi 进程一条懒建的长连接，第一次调用 hc API 时建连，之后所有调用复用；
  * `/reload` 与退出时关闭，下次再从懒建开始。新 core（framed）上再挂 `events.subscribe`：
  * 子终端进出、目标终端退出都是推送，空闲销毁 / 等回信 / kill 不再定时 `terminal.list`
  * 或 `terminal.get`；旧 core（或订阅断了）才退回轮询。
  *
- * 状态：pi 内置 reporter 在 settle 时硬写 OSC 7501 `state=done`；子 agent 在 stdout 层
- * 把这条报告改写成 `state=idle`，所以 hc 只看到 working → idle，不会留下 done。
- * 根 agent（没有 `PI_AGENT_ID`）保持 pi 原生行为。
+ * 状态：保留 pi 内置 reporter 的原生 OSC 7501 `done`。herdr app 的 agents mod 会把
+ * 没有 pane 的子 agent 显示成 idle（它把结果报告给父代理，父代理的 done 才是新闻）；
+ * 有 pane 的子 agent 保留自己的 done。扩展不再改写 stdout。
  *
  * 人工入口：`/agent list` 把当前 agent 树渲染成卡片式森林（● 自己、↑ 父 agent、
  * 失联单独标注）；`/agent list-all` 连同当前 hc session 里其它独立的树一起显示。
@@ -67,10 +67,12 @@ import {
 	type AgentEnvelope,
 	type AgentMessageType,
 } from "./lib/agent-protocol.ts";
-import { hasBusyActivity } from "./lib/activity.ts";
+import { createActivityView, onActivityHello, publishChildren } from "./lib/activity.ts";
+import { installStatusAdapter } from "./lib/program-status.ts";
 import { errorMessage } from "./lib/errors.ts";
 import { ERROR_PREFIX, piHerdrAgentPrompt } from "./prompt/pi-herdr-agent.ts";
 import { AGENT_MESSAGE, agentMessageRenderer, type AgentMessageDetails } from "./lib/tui/agent-message.ts";
+import { REPLY_REMINDER, replyReminderRenderer } from "./lib/tui/reply-reminder.ts";
 import { createAgentOpsRenderCall } from "./lib/tui/agent-ops.ts";
 import { createAgentLaunchRenderers } from "./lib/tui/agent-launch.ts";
 import {
@@ -93,7 +95,6 @@ import {
 	type HcWaitResult,
 	type HcWatchMessage,
 } from "./lib/hc.ts";
-import { hasRunningSubagents } from "./lib/subagents.ts";
 import { basename } from "./lib/text.ts";
 
 // ─── 常量 ───
@@ -116,17 +117,8 @@ const KILL_GRACE_S = 5;
 /** `kill` 等对方退出的轮询间隔。 */
 const KILL_POLL_MS = 250;
 
-/** 等回信检查的节拍（毫秒）：事件订阅不可用 / 断线时才退回轮询。 */
-const REPLY_WATCH_MS = 10_000;
-
 /** 目标终端退出后，给回信留的宽限：回信可能还在 hc 的 quiet 等待里。 */
 const DEFAULT_REPLY_EXIT_GRACE_MS = 5_000;
-
-/**
- * 没见过它开工之前的耐心：`send` 之后目标要从空闲切到 working，
- * 这中间别急着宣布「它没回信」。只比时间戳，不起定时器。
- */
-const REPLY_START_GRACE_MS = 20_000;
 
 /** 子进程从 env 读自己的空闲销毁秒数；0 或缺省表示不销毁。 */
 const DESTROY_ENV = "PI_AGENT_DESTROY_TIME";
@@ -159,7 +151,7 @@ interface AgentOpsParams {
 	action: "list" | "send" | "kill";
 	id?: string;
 	message?: string;
-	type?: "task" | "reply";
+	type?: "ask" | "send" | "reply";
 }
 
 interface SessionFacts {
@@ -202,8 +194,12 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	// 只工作在 herdr app + hc 环境：地址与 socket 都由 hc 注入，缺一不注册。
 	if (!inHcEnv(env)) return;
 
-	// 子 agent 的 done 状态在 stdout 层改写成 idle（pi 没有给扩展留 settle 状态钩子）。
-	patchSettledStatus(env);
+	// 活动视图先于本扩展的 agent_settled handler 创建：settle 时 `run` 已经先落成 false。
+	const activity = createActivityView(pi);
+	// 唯一的 7501 输出适配器：bg 任务 / 待触发 cron 期间把 done/idle 压成 working。
+	// 只在 TTY 安装：非交互模式没有 7501，也不该碰 stdout。
+	const statusAdapter = process.stdout.isTTY ? installStatusAdapter(() => activity.state.oscWorking) : undefined;
+	activity.onChange(() => statusAdapter?.refresh());
 
 	const self = env.HC_TERMINAL_ID!.trim();
 	const hc = options.hc ?? createHcClient(env.HC_TERMINAL_SOCKET!.trim());
@@ -315,6 +311,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	// 渲染器都在 lib/tui/：这里只做注册，扩展文件里不出现 Box / Text。
 	pi.registerEntryRenderer<NoteEntry>(NOTE_ENTRY, noteEntryRenderer);
 	pi.registerMessageRenderer<AgentMessageDetails>(AGENT_MESSAGE, agentMessageRenderer);
+	pi.registerMessageRenderer(REPLY_REMINDER, replyReminderRenderer);
 
 	/** 界面记一行。失败不影响主流程。 */
 	const appendNote = (text: string): void => {
@@ -359,96 +356,139 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		}
 	};
 
-	// ─── 等回信 ───
+	// ─── 台账 ───
 
-	interface ReplyEntry {
+	/** 我发出去的 ask，还没等到 reply。一个目标一条，没有计数。 */
+	interface OutboundAsk {
 		name?: string;
 		address: string;
-		/** 发出去的那一刻：它一直没开工时，启动宽限从这里算。 */
-		sentAt: number;
-		/** 见过它在 working：见过就不受启动宽限限制。 */
-		started?: boolean;
-		/** 这笔账已经就「它没回信」通知过一次（停住 / 退出都算）；再发一条才算新账。 */
-		told?: boolean;
-		/** 目标终端的事件订阅；目标还活着时一直挂着。 */
+		/** 目标终端的事件订阅；目标活着时一直挂着。 */
 		watch?: HcSubscription;
 		checking?: boolean;
 		/** 核账期间又收到退出通知：这一轮结束后再核一次，别把事件漏掉。 */
 		recheck?: boolean;
 	}
 
-	/**
-	 * 发出去、还没等到回信的目标。收到该目标任意一条回信就销账——对方常把几条任务
-	 * 合成一条结论回，按条递减会让账永远清不掉。目标整个子树都退出了才补一条
-	 * 「退出了没回信」，免得发消息的一方永远等下去。
-	 */
-	const awaitingReply = new Map<string, ReplyEntry>();
-	let replyWatchTimer: (() => void) | undefined;
-	/** 目标退出后延迟核账的计时器，按 id 去重。 */
+	/** 别人发给我的 ask，我还没回。一个发送方一条。 */
+	interface InboundAsk {
+		name?: string;
+		/** 已经催过一次；再 settle 就发 notice。 */
+		nudged: boolean;
+	}
+
+	const awaitingReply = new Map<string, OutboundAsk>();
+	/** 目标退出后延迟核账的一次性计时器，按 id 去重。 */
 	const replyGrace = new Map<string, () => void>();
+	const owedReplies = new Map<string, InboundAsk>();
 
-	const stopReplyWatch = (): void => {
-		replyWatchTimer?.();
-		replyWatchTimer = undefined;
-	};
-
-	const closeReplyEntry = (entry: ReplyEntry): void => {
+	const closeOutbound = (entry: OutboundAsk): void => {
 		entry.watch?.close();
 		entry.watch = undefined;
 	};
 
-	const dropReplyEntry = (id: string): void => {
+	const dropOutbound = (id: string): void => {
 		const entry = awaitingReply.get(id);
 		if (!entry) return;
 		awaitingReply.delete(id);
-		closeReplyEntry(entry);
+		closeOutbound(entry);
 		const cancel = replyGrace.get(id);
 		cancel?.();
 		replyGrace.delete(id);
-		if (awaitingReply.size === 0) stopReplyWatch();
+	};
+
+	const rememberAsk = (envelope: AgentEnvelope): void => {
+		const existing = owedReplies.get(envelope.from);
+		owedReplies.set(envelope.from, {
+			name: envelope.name ?? existing?.name,
+			// 新的一条 ask 算新账：重新获得一次催的机会。
+			nudged: false,
+		});
+	};
+
+	const dropOwed = (id: string): void => {
+		owedReplies.delete(id);
 	};
 
 	/**
 	 * 本终端的直接子终端（活着的地址）。由 `children_of: self` 的快照 + 增量事件维护；
-	 * `undefined` 表示订阅还没建立 / 断了。空闲销毁与子 agent 回信都靠它，不再轮询。
+	 * `undefined` 表示订阅还没建立 / 断了。空闲销毁靠它，不再轮询。
 	 */
 	let liveChildren: Set<string> | undefined;
+	/** 正在 working 的子终端；未知状态按 working 处理，避免 cron 提前插话。 */
+	const liveChildWorking = new Set<string>();
 	let childrenWatch: HcSubscription | undefined;
 	let childrenWatching: Promise<boolean> | undefined;
+
+	/** 把子终端快照发到活动状态总线：working 进 busyForCron，live 进 keepAlive。 */
+	const publishChildActivity = (): void => {
+		publishChildren(pi, {
+			working: liveChildWorking.size,
+			live: liveChildren?.size ?? 0,
+		});
+	};
+
+	onActivityHello(pi, () => {
+		publishChildActivity();
+		void ensureChildrenWatch();
+	});
 
 	const applyChildrenMessage = (message: HcWatchMessage): void => {
 		switch (message.kind) {
 			case "snapshot":
-			case "missed":
+			case "missed": {
+				const previous = liveChildren;
 				liveChildren = new Set(
 					message.terminals
 						.filter((terminal) => terminal.state === "live")
 						.map((terminal) => terminal.address),
 				);
-				// 错过的那条 `working` 快照里能补回来；停着的等真变化。
+				liveChildWorking.clear();
+				for (const terminal of message.terminals) {
+					if (terminal.state !== "live") continue;
+					if (terminal.status?.state === "working") liveChildWorking.add(terminal.address);
+				}
+				publishChildActivity();
+				// 快照里已经没了的子终端：补一次退出核账（断线期间只能靠这个）。
+				if (previous) {
+					for (const address of previous) {
+						if (!liveChildren.has(address)) onTerminalGone(address);
+					}
+				}
 				observeSnapshot(message.terminals);
 				return;
+			}
 			case "event": {
 				const address = message.terminal;
 				if (!address || !liveChildren) return;
 				if (message.type === "created" || message.type === "restarted" || message.type === "lost") {
 					liveChildren.add(address);
+					// 新地址还没有 status；等 status 事件再决定是否 working，避免永久占住 cron。
+					liveChildWorking.delete(address);
+					publishChildActivity();
 				} else if (message.type === "finished" || message.type === "removed") {
 					liveChildren.delete(address);
+					liveChildWorking.delete(address);
+					publishChildActivity();
 					onTerminalGone(address);
 				} else if (message.type === "status") {
-					// 停止工作就看这一条：不发定时器、不额外读账。
+					const status = statusFromEvent(message.data);
+					if (status?.state === "working") liveChildWorking.add(address);
+					else liveChildWorking.delete(address);
+					publishChildActivity();
+					// 只处理 B 自己发不出来的阻挡；idle / done 由对端 agent_before_settle 负责。
 					for (const [id, entry] of awaitingReply) {
-						if (entry.address === address) observeWork(id, entry, liveRecord(statusFromEvent(message.data)));
+						if (entry.address === address) observeStatus(id, entry, liveRecord(status));
 					}
 				}
 				return;
 			}
 			case "lost":
 				liveChildren = undefined;
+				liveChildWorking.clear();
 				childrenWatch = undefined;
-				// 连接没了：有账就退回轮询，别干等。
-				armReplyWatch();
+				publishChildActivity();
+				// 连接没了：重新订阅，不退回轮询。
+				void ensureChildrenWatch();
 				return;
 		}
 	};
@@ -477,7 +517,9 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		childrenWatch?.close();
 		childrenWatch = undefined;
 		liveChildren = undefined;
+		liveChildWorking.clear();
 		childrenWatching = undefined;
+		publishChildActivity();
 	};
 
 	const onTerminalGone = (address: string): void => {
@@ -487,7 +529,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	/** 目标退出后延迟核账：回信可能还在 hc 的 quiet 等待里，别抢先宣布没回。 */
-	const scheduleReplyExitCheck = (id: string, entry: ReplyEntry): void => {
+	const scheduleReplyExitCheck = (id: string, entry: OutboundAsk): void => {
 		if (awaitingReply.get(id) !== entry || replyGrace.has(id)) return;
 		if (replyExitGraceMs <= 0) {
 			void verifyReplyGone(id, entry);
@@ -501,7 +543,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		replyGrace.set(id, () => clearTimeout(timer));
 	};
 
-	const notifyNotice = (id: string, entry: ReplyEntry, body: string): void => {
+	const notifyNotice = (id: string, entry: OutboundAsk, body: string): boolean => {
 		try {
 			pi.sendMessage<AgentMessageDetails>(
 				{
@@ -512,9 +554,19 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				},
 				{ deliverAs: "steer", triggerTurn: true },
 			);
+			return true;
 		} catch (error) {
 			appendNote(`could not report ${id}: ${errorMessage(error)}`);
+			return false;
 		}
+	};
+
+	/**
+	 * 先通知、再销账：通知真的发出去了才整笔销掉。发不出去就留着账，
+	 * 等下一次事件（退出 / 阻挡 / 对端 notice）再试；不建重试定时器。
+	 */
+	const settleByNotice = (id: string, entry: OutboundAsk, body: string): void => {
+		if (notifyNotice(id, entry, body)) dropOutbound(id);
 	};
 
 	/** 停下来却没回信时那句话：弹窗带等待种类，报错带错误首行。 */
@@ -530,48 +582,32 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	/**
-	 * 目标不干活了：`working` 只记下「开工过」，`idle` / `done` / `blocked` / `error`
-	 * 都发一条「它没回信」。同一笔账只报一次（`told`）——重新开工不复位：cron 自行
-	 * 唤醒的目标每几分钟就 working → idle 一次，跟着重复报会把通知变成新的消息源。
-	 * 只有我再发一条才算新账。退出（`gone`）交给退出路径：那里要核整棵子树。
-	 *
-	 * `fromPolling` 是轮询看到的：它分不出「刚变成这样」和「一直这样」，
-	 * 所以没见过目标开工时先留一段启动宽限；有事件时只看真变化，不必等。
+	 * A 侧只看 B 自己发不出来的两种状态：`blocked` / `error`。
+	 * `idle` / `done` 的提醒由 B 在 `agent_before_settle` 里负责，A 不抢跑。
 	 */
-	const observeWork = (
-		id: string,
-		entry: ReplyEntry,
-		terminal: Pick<HcTerminal, "state" | "status">,
-		fromPolling = false,
-	): void => {
+	const observeStatus = (id: string, entry: OutboundAsk, terminal: Pick<HcTerminal, "status">): void => {
 		if (awaitingReply.get(id) !== entry) return;
-		const work = workStateOf(terminal);
-		if (work === "working") {
-			entry.started = true;
-			return;
-		}
-		if (entry.told || work !== "stopped") return;
-		if (fromPolling && !entry.started && now() - entry.sentAt < REPLY_START_GRACE_MS) return;
-		entry.told = true;
-		notifyNotice(id, entry, stoppedBody(terminal));
+		const state = terminal.status?.state;
+		if (state !== "blocked" && state !== "error") return;
+		settleByNotice(id, entry, stoppedBody(terminal));
 	};
 
 	/**
-	 * 快照是「订阅那一刻」的事实，没有「变了」的含义：只认它正在干活（补上错过的那条
-	 * `working`），已经停着的交给后续事件。
+	 * 快照是「订阅那一刻」的事实，没有「变了」的含义：只补上已经 blocked / error 的账
+	 * （断线期间可能错过事件）；`idle` / `done` 不报，交给 B。
 	 */
 	const observeSnapshot = (terminals: readonly HcTerminal[]): void => {
 		for (const [id, entry] of awaitingReply) {
 			const record = terminals.find((terminal) => terminal.address === entry.address);
-			if (record && workStateOf(record) === "working") observeWork(id, entry, record);
+			if (record) observeStatus(id, entry, record);
 		}
 	};
 
 	/**
-	 * 目标终端没了：认 id（可能换地址 resume 了）与整棵子树；真没了就销账 + 通知。
-	 * 只由「目标退出」或轮询触发，不是定时开销。
+	 * 目标终端没了：认 id（可能换地址 resume 了）；真没了就通知并销账。
+	 * 只由退出事件或「订阅快照里已经没了」触发；读不到列表就留着账等下一次事件。
 	 */
-	const verifyReplyGone = async (id: string, entry: ReplyEntry): Promise<void> => {
+	const verifyReplyGone = async (id: string, entry: OutboundAsk): Promise<void> => {
 		if (awaitingReply.get(id) !== entry) return;
 		if (entry.checking) {
 			entry.recheck = true;
@@ -583,15 +619,13 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			try {
 				terminals = await listTerminals();
 			} catch {
-				// 事件已经触发过，读不到列表也要再来一次，不能把这一笔账挂死。
-				armReplyWatch(true);
+				// 不轮询：留着账，等下一次事件；读不到列表不能凭空宣布对方死了。
 				return;
 			}
 			// 等列表期间回信可能已经到了；账已销就别再宣布对方没回。
 			if (awaitingReply.get(id) !== entry) return;
 
-			const live = terminals.filter((terminal) => terminal.state === "live");
-			const alive = live.find((terminal) => agentIdOf(terminal) === id);
+			const alive = terminals.find((terminal) => terminal.state === "live" && agentIdOf(terminal) === id);
 			if (alive) {
 				// 目标可能换地址 resume 了：旧订阅作废，重新盯新地址。
 				if (alive.address !== entry.address) {
@@ -603,27 +637,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				return;
 			}
 
-			const byAddress = new Map(terminals.map((terminal) => [terminal.address, terminal]));
-			const subtreeAlive = live.some((terminal) => {
-				let cursor = terminal.parent;
-				const seen = new Set<string>();
-				while (cursor && !seen.has(cursor)) {
-					if (cursor === entry.address) return true;
-					seen.add(cursor);
-					cursor = byAddress.get(cursor)?.parent ?? null;
-				}
-				return false;
-			});
-			if (subtreeAlive) {
-				// 目标没了、子树还在（默认 die_with_parent 下很少见）：目标地址可能已被移除，
-				// 不能再拿它做 `children_of` 过滤；退回低频轮询，等子树清空再核。
-				armReplyWatch(true);
-				return;
-			}
-
-			// 停住时已经报过「没回信」：这里只销账，不补第二条。
-			dropReplyEntry(id);
-			if (!entry.told) notifyNotice(id, entry, piHerdrAgentPrompt.notices.exitedWithoutReply());
+			settleByNotice(id, entry, piHerdrAgentPrompt.notices.exitedWithoutReply());
 		} finally {
 			entry.checking = false;
 			if (entry.recheck) {
@@ -634,7 +648,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	/** 给一个非直接子终端挂事件订阅；快照就已经没了时同样走核账。 */
-	const watchReplyTarget = async (id: string, entry: ReplyEntry): Promise<void> => {
+	const watchReplyTarget = async (id: string, entry: OutboundAsk): Promise<void> => {
 		if (eventsUnsupported || !hc.subscribe || entry.watch) return;
 		// 直接子终端由 children watch 统一盯，不再单独订。
 		if (liveChildren?.has(entry.address)) return;
@@ -643,7 +657,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			if (awaitingReply.get(id) !== entry) return;
 			if (message.kind === "lost") {
 				entry.watch = undefined;
-				armReplyWatch();
+				resubscribe(id, entry);
 				return;
 			}
 			if (message.kind === "snapshot" || message.kind === "missed") {
@@ -658,7 +672,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				return;
 			}
 			if (message.kind === "event" && message.type === "status") {
-				observeWork(id, entry, liveRecord(statusFromEvent(message.data)));
+				observeStatus(id, entry, liveRecord(statusFromEvent(message.data)));
 			}
 		});
 		if (subscription === WATCH_GONE) {
@@ -671,127 +685,50 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			return;
 		}
 		entry.watch = subscription;
-		if (replyWatchHealthy()) stopReplyWatch();
 	};
 
-	/** 每条账都有事件订阅（或落在 children watch 里）时，不需要轮询兜底。 */
-	const replyWatchHealthy = (): boolean => {
-		if (eventsUnsupported || !hc.subscribe || awaitingReply.size === 0) return false;
-		for (const entry of awaitingReply.values()) {
-			if (entry.watch || liveChildren?.has(entry.address)) continue;
-			return false;
-		}
-		return true;
-	};
-
-	const armReplyWatch = (force = false): void => {
-		if (awaitingReply.size === 0 || replyWatchTimer) return;
-		if (!force && replyWatchHealthy()) return;
-		replyWatchTimer = schedule(() => void checkReplies(), REPLY_WATCH_MS);
+	/** 订阅断了：重挂一次；不是状态轮询，只重连这一条。 */
+	const resubscribe = (id: string, entry: OutboundAsk): void => {
+		if (awaitingReply.get(id) !== entry) return;
+		const timer = setTimeout(() => {
+			if (awaitingReply.get(id) === entry) void watchReplyTarget(id, entry);
+		}, EVENTS_RETRY_MS);
+		timer.unref?.();
 	};
 
 	/**
-	 * 记一笔「等它回信」，并开始盯。同一目标只记一笔：收到任意一条 `reply` 就整笔销掉，
-	 * 再发一条才重新记账。直接子终端交给 children watch；其余目标单独订一条。
+	 * 先记账、再发消息：对方回得太快时，reply 也能销到这一笔。
+	 * 同一目标只记一笔：收到任意一条 `reply` / `notice` 就整笔销掉，
+	 * 再发一条 ask 才重新记账。
 	 */
-	const expectReply = async (
-		peer: { id: string; name?: string },
-		address: string,
-		directChild: boolean,
-	): Promise<void> => {
-		if (peer.id === myId) return;
+	const rememberAnswer = (peer: { id: string; name?: string }, address: string): OutboundAsk | undefined => {
+		if (peer.id === myId) return undefined;
 		const existing = awaitingReply.get(peer.id);
-		let entry: ReplyEntry;
 		if (existing) {
-			entry = existing;
-			entry.name = peer.name ?? entry.name;
-			// 我又发了一条：新的一段，之前那次「没回信」不再算数。
-			entry.sentAt = now();
-			entry.started = undefined;
-			entry.told = undefined;
-			if (entry.address !== address) {
-				entry.address = address;
-				entry.watch?.close();
-				entry.watch = undefined;
+			existing.name = peer.name ?? existing.name;
+			if (existing.address !== address) {
+				existing.address = address;
+				existing.watch?.close();
+				existing.watch = undefined;
 			}
-		} else {
-			entry = { name: peer.name, address, sentAt: now() };
-			awaitingReply.set(peer.id, entry);
+			return existing;
 		}
+		const entry: OutboundAsk = { name: peer.name, address };
+		awaitingReply.set(peer.id, entry);
+		return entry;
+	};
 
+	/** 记账后开始盯：直接子终端交给 children watch，其余目标单独订一条。 */
+	const watchAnswer = async (id: string, entry: OutboundAsk, directChild: boolean): Promise<void> => {
+		if (awaitingReply.get(id) !== entry) return;
 		if (directChild) {
 			const ready = await ensureChildrenWatch();
-			if (ready && liveChildren?.has(address)) {
-				if (replyWatchHealthy()) stopReplyWatch();
-				return;
-			}
+			if (awaitingReply.get(id) !== entry) return;
+			if (ready && liveChildren?.has(entry.address)) return;
 		}
-
-		await watchReplyTarget(peer.id, entry);
-		if (replyWatchHealthy()) stopReplyWatch();
-		else armReplyWatch();
+		await watchReplyTarget(id, entry);
 	};
 
-	/**
-	 * 轮询兜底（旧 core / 连接断了）：目标还活着就继续等；子树里还有活着的终端也不动；
-	 * 整个子树都没了且没收到回信，就给本地 agent 发一条通知。
-	 */
-	const checkReplies = async (): Promise<void> => {
-		replyWatchTimer = undefined;
-		if (awaitingReply.size === 0) return;
-
-		let terminals: HcTerminal[];
-		try {
-			terminals = await listTerminals();
-		} catch {
-			// 读不到就下一拍再试，不能凭空宣布对方死了。
-			armReplyWatch();
-			return;
-		}
-
-		const live = terminals.filter((terminal) => terminal.state === "live");
-		const byAddress = new Map(terminals.map((terminal) => [terminal.address, terminal]));
-		const subtreeAlive = (address: string): boolean =>
-			live.some((terminal) => {
-				let cursor = terminal.parent;
-				const seen = new Set<string>();
-				while (cursor && !seen.has(cursor)) {
-					if (cursor === address) return true;
-					seen.add(cursor);
-					cursor = byAddress.get(cursor)?.parent ?? null;
-				}
-				return false;
-			});
-
-		for (const [id, entry] of [...awaitingReply]) {
-			// 已经有事件订阅的账交给事件路径（它在退出后还有回信宽限），轮询只兜底没盯上的。
-			if (entry.watch || liveChildren?.has(entry.address)) continue;
-
-			const alive = live.find((terminal) => agentIdOf(terminal) === id);
-			if (alive) {
-				if (alive.address !== entry.address) {
-					entry.address = alive.address;
-					void watchReplyTarget(id, entry);
-				}
-				// 事件不可用时，这里是唯一能看到它停下来的地方。
-				observeWork(id, entry, alive, true);
-				continue;
-			}
-			if (subtreeAlive(entry.address)) continue;
-
-			// 停住时已经报过「没回信」：这里只销账，不补第二条。
-			dropReplyEntry(id);
-			if (!entry.told) notifyNotice(id, entry, piHerdrAgentPrompt.notices.exitedWithoutReply());
-		}
-
-		// 事件恢复后把轮询停掉；订阅建立是异步的，建立后自己会再检查一次。
-		for (const [id, entry] of [...awaitingReply]) {
-			if (!entry.watch && !liveChildren?.has(entry.address)) {
-				void watchReplyTarget(id, entry);
-			}
-		}
-		armReplyWatch();
-	};
 
 	// ─── 入站消息 ───
 
@@ -800,9 +737,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		stopDestroyCountdown();
 
 		const handleEnvelope = (raw: string, envelope: AgentEnvelope): void => {
-			// 只有 reply 销账：task 是新活，不是对我那条消息的回答。一条就整笔销掉：
-			// 对方常把几条任务合成一条结论回，按条递减会让账永远清不掉。
-			if (envelope.type === "reply") dropReplyEntry(envelope.from);
+			// reply / notice 都表示对方对这笔 ask 有了交代；send / ask 不算回答。
+			if (envelope.type === "reply" || envelope.type === "notice") dropOutbound(envelope.from);
 
 			// 原文不进 TUI：转成自定义消息，模型看到的还是同一份 XML，界面画成卡片。
 			// 忙时 steer 插进当前轮，闲时起一轮 —— 与 pi 的原生插入语义一致。
@@ -815,6 +751,9 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				},
 				{ deliverAs: event.streamingBehavior === "followUp" ? "followUp" : "steer", triggerTurn: true },
 			);
+
+			// ask 要回：消息真的投进上下文之后才记这笔账，吞掉的消息不催回复。
+			if (envelope.type === "ask") rememberAsk(envelope);
 		};
 
 		const envelope = parseAgentEnvelope(event.text);
@@ -843,8 +782,70 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// ─── 收工 ───
 
-	// 一轮结束只做一件事：重新武装空闲倒计时。消息与回信都由 pi 和模型自己处理。
+	/**
+	 * 收工时还欠着 ask：直接给提问方发一条 notice，然后清账。
+	 * 这一条由扩展发，不进本地模型上下文；对方可能已经退出，发不到就放弃
+	 * （对方自己的退出事件会兜底）。
+	 */
+	const giveUpReplies = async (ctx: ExtensionContext): Promise<void> => {
+		if (owedReplies.size === 0) return;
+		const pending = [...owedReplies];
+		owedReplies.clear();
+
+		let terminals: HcTerminal[];
+		try {
+			terminals = await listTerminals();
+		} catch {
+			return;
+		}
+		const addressById = new Map<string, string>();
+		for (const terminal of terminals) {
+			if (terminal.state !== "live") continue;
+			const id = agentIdOf(terminal);
+			if (id) addressById.set(id, terminal.address);
+		}
+
+		const body = piHerdrAgentPrompt.notices.selfStoppedWithoutReply();
+		for (const [id] of pending) {
+			const address = addressById.get(id);
+			if (!address || id === myId) continue;
+			try {
+				await hc.send({
+					terminal: address,
+					caller: self,
+					text: formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "notice", body }),
+				});
+			} catch (error) {
+				appendNote(`could not report ${id}: ${errorMessage(error)}`);
+			}
+		}
+	};
+
+	// 收工前还欠 ask：追加一条提醒并续一轮，逼模型真的回信。每笔 ask 最多催一次。
+	pi.on("agent_before_settle", (event) => {
+		// 中止/报错的 run 不再续轮；留给 agent_settled 发放弃通知。
+		if (event.outcome !== "completed") return;
+		const pending = [...owedReplies].filter(([, entry]) => !entry.nudged);
+		if (pending.length === 0) return;
+		for (const [, entry] of pending) entry.nudged = true;
+		const senders = pending.map(([id, entry]) => (entry.name ? `${entry.name} (${id})` : id));
+		return {
+			entries: [
+				...event.entries,
+				{
+					type: "custom_message" as const,
+					customType: REPLY_REMINDER,
+					content: piHerdrAgentPrompt.reminders.outstandingReplies(senders),
+					display: true,
+				},
+			],
+			continue: true,
+		};
+	});
+
+	// 一轮结束：先把还欠的 ask 交代掉，再重新武装空闲倒计时。
 	pi.on("agent_settled", async (_event, ctx) => {
+		await giveUpReplies(ctx);
 		await armDestroyCountdown(ctx);
 	});
 
@@ -860,11 +861,11 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	pi.on("session_shutdown", async (event) => {
 		stopDestroyCountdown();
-		stopReplyWatch();
 		for (const cancel of replyGrace.values()) cancel();
 		replyGrace.clear();
-		for (const entry of awaitingReply.values()) closeReplyEntry(entry);
+		for (const entry of awaitingReply.values()) closeOutbound(entry);
 		awaitingReply.clear();
+		owedReplies.clear();
 		closeChildrenWatch();
 
 		// 只有真正退出（quit）才收尸；/reload、/new、/resume、/fork 不动子 agent。
@@ -891,14 +892,15 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	let destroyChecking = false;
 
 	/**
-	 * 安静 = 本 agent 空闲 + 进程内没有后台任务 / cron job / 进程内子 agent + 没有活的子
-	 * 终端。子终端由 `children_of: self` 的事件快照维护，这里不再定时 `terminal.list`；
+	 * 安静 = 本 agent 空闲 + 活动状态 keepAlive 为假（无 bg/cron/活子终端）。
+	 * 子终端由 `children_of: self` 的事件快照维护，这里不再定时 `terminal.list`；
 	 * 事件不可用（旧 core / 断线）时才退回列表。
 	 * `hc.list` 失败时不知道有没有子 agent，按「忙」处理。
 	 */
 	const isQuiet = async (ctx: ExtensionContext): Promise<boolean> => {
 		if (!ctx.isIdle()) return false;
-		if (hasBusyActivity() || hasRunningSubagents()) return false;
+		// 统一活动状态：bg（含 service）、cron（待触发/未来排期）、活子终端都算保活。
+		if (activity.state.keepAlive) return false;
 		if (await ensureChildrenWatch()) {
 			const children = liveChildren;
 			if (children) return children.size === 0;
@@ -1140,17 +1142,19 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			throw new Error(ready.reason);
 		}
 
+		const asked = rememberAnswer({ id, name }, run.address);
 		try {
 			await hc.send({
 				terminal: run.address,
 				caller: self,
-				text: formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "task", body: prompt }),
+				text: formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "ask", body: prompt }),
 			});
-			void expectReply({ id, name }, run.address, true);
 		} catch (error) {
+			if (asked) dropOutbound(id);
 			await hc.kill(run.address).catch(() => undefined);
 			throw error;
 		}
+		if (asked) void watchAnswer(id, asked, true);
 	};
 
 	/**
@@ -1203,7 +1207,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					Type.String({ description: piHerdrAgentPrompt.declarations.agentOps.parameters.message }),
 				),
 				type: Type.Optional(
-					StringEnum(["task", "reply"] as const, {
+					StringEnum(["ask", "send", "reply"] as const, {
 						description: piHerdrAgentPrompt.declarations.agentOps.parameters.type,
 					}),
 				),
@@ -1244,8 +1248,9 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			return fail(piHerdrAgentPrompt.results.errors.notDescendant(params.id), "kill", params.id);
 		}
 		await requestQuit(target.address);
-		// 是我叫它停的：不要再补一条「它没回信」。
-		dropReplyEntry(params.id);
+		// 是我叫它停的：不要再补一条「它没回信」；它欠我的回复也不用再还了。
+		dropOutbound(params.id);
+		dropOwed(params.id);
 		return ok(piHerdrAgentPrompt.results.killed(params.id), { action: "kill", id: params.id });
 	};
 
@@ -1339,24 +1344,32 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		const target = await requireTarget(params.id);
 		if (target.row.id === myId) return fail(piHerdrAgentPrompt.results.errors.cannotActOnSelf("send to"), "send", params.id);
 
-		const type = params.type ?? "task";
-		await hc.send({
-			terminal: target.terminal.address,
-			caller: self,
-			text: formatAgentEnvelope({
-				from: myId,
-				name: displayName(ctx),
-				type,
-				body: params.message,
-			}),
-		});
-		// 回信不需要回答：只有派活 / 催问才记一笔「等它回信」。
-		if (type !== "reply") {
-			void expectReply(
-				{ id: target.row.id, name: target.row.name },
-				target.terminal.address,
-				target.terminal.parent === self,
-			);
+		const type = params.type ?? "ask";
+		// 先记账再发：回得快时 reply 不会落在空账上。
+		const asked =
+			type === "ask"
+				? rememberAnswer({ id: target.row.id, name: target.row.name }, target.terminal.address)
+				: undefined;
+		try {
+			await hc.send({
+				terminal: target.terminal.address,
+				caller: self,
+				text: formatAgentEnvelope({
+					from: myId,
+					name: displayName(ctx),
+					type,
+					body: params.message,
+				}),
+			});
+		} catch (error) {
+			// 没发出去就不欠答复；发出去之前对方不可能已经回。
+			if (asked) dropOutbound(target.row.id);
+			throw error;
+		}
+		if (asked) void watchAnswer(target.row.id, asked, target.terminal.parent === self);
+		else if (type === "reply") {
+			// 回信真的发出去了，才销掉自己欠对方的那一笔。
+			dropOwed(target.row.id);
 		}
 		return ok(piHerdrAgentPrompt.results.sent(target.row.id, target.row.name), {
 			action: "send",
@@ -1480,13 +1493,6 @@ function defaultSchedule(tick: () => void, ms: number): () => void {
 	return () => clearInterval(handle);
 }
 
-const DONE_STATUS_PREFIX = "\x1b]7501;state=done";
-const STDOUT_PATCHED = Symbol.for("pi-herdr-agent:done-to-idle");
-
-/** pi 在 settle 时写 `state=done`；子 agent 要把这一条改成 `state=idle`。 */
-export function rewriteDoneStatus(text: string): string {
-	return text.startsWith(DONE_STATUS_PREFIX) ? text.replace("state=done", "state=idle") : text;
-}
 
 /**
  * 草稿与 agent 消息被 hc 一起提交时（`draft + <hc from=…><agent_message …>`），
@@ -1507,27 +1513,6 @@ export function splitDraftFromEnvelope(text: string): { draft: string; envelope:
 		if (parseAgentEnvelope(envelope)) return { draft: text.slice(0, at), envelope };
 	}
 	return undefined;
-}
-
-/**
- * 在 stdout 上把子 agent 的 done 报告改写成 idle。pi 没有给扩展留「settle 状态」钩子，
- * 而内置 reporter 的 done 也走 `process.stdout.write`，所以做一层透明包装：只动
- * `OSC 7501;state=done` 开头的字符串，其余写入原样透传。用 Symbol 防 /reload 重复包装。
- */
-function patchSettledStatus(env: NodeJS.ProcessEnv): void {
-	if (!env.PI_AGENT_ID?.trim()) return;
-
-	type PatchedWrite = typeof process.stdout.write & { [STDOUT_PATCHED]?: boolean };
-	const current = process.stdout.write as PatchedWrite;
-	if (current[STDOUT_PATCHED]) return;
-
-	const original = current as (...args: unknown[]) => boolean;
-	const patched = function (chunk: unknown, ...rest: unknown[]): boolean {
-		const text = typeof chunk === "string" ? rewriteDoneStatus(chunk) : chunk;
-		return original.call(process.stdout, text, ...rest);
-	} as PatchedWrite;
-	patched[STDOUT_PATCHED] = true;
-	process.stdout.write = patched;
 }
 
 /**

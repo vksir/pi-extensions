@@ -42,7 +42,7 @@ export const piHerdrAgentPrompt = {
 				action: "One of: list, send, kill.",
 				id: "Agent id. Required for every action except list.",
 				message: "Message for send.",
-				type: "Message kind: task for a new request, reply for an answer. Defaults to task.",
+				type: "Message kind: ask when you need an answer, send for a message that needs no reply, reply for an answer. Defaults to ask.",
 			},
 		},
 	},
@@ -50,7 +50,7 @@ export const piHerdrAgentPrompt = {
 	// ─── 消息协议（首尾由扩展生成，模型只写 content） ───
 
 	protocol: {
-		/** task 消息里的 `<note>`：告诉接收方输出不会自动回传。 */
+		/** ask 消息里的 `<note>`：告诉接收方输出不会自动回传。 */
 		note: 'Your output is not returned automatically. Use agent_ops send with type="reply" to reply.',
 	},
 
@@ -65,6 +65,19 @@ export const piHerdrAgentPrompt = {
 		blockedWithoutReply: (kind: string) => `It is blocked (${kind}) and has not replied.`,
 		/** 目标以错误收场（例如 413）：附错误首行。 */
 		failedWithoutReply: (message: string) => `It hit an error: ${message} and has not replied.`,
+		/** 收件方收工时仍未回 ask：由扩展代发给提问方（模型不可发 notice）。 */
+		selfStoppedWithoutReply: () => "I stopped without replying.",
+	},
+
+	// ─── 每次投递·收工前催回信（模型可见） ───
+
+	reminders: {
+		/**
+		 * `agent_before_settle` 里追加：还有 ask 没回时逼模型再跑一轮。
+		 * 只列发送方；原消息已经在上下文里，不复述正文。
+		 */
+		outstandingReplies: (senders: readonly string[]) =>
+			`You still owe a reply to ${senders.join(", ")}. Use agent_ops send with type="reply" now.`,
 	},
 
 	// ─── 常驻·系统提示词 ───

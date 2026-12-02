@@ -21,7 +21,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { registerBusyProbe } from "./lib/activity.ts";
+import { createActivityView, onActivityHello, publishCron } from "./lib/activity.ts";
 import { ERROR_PREFIX, piCronPrompt } from "./prompt/pi-cron.ts";
 import {
 	cronToHuman,
@@ -163,8 +163,8 @@ function jobLines(job: CronJob, now: number): CronInfoLine[] {
 // ─── 扩展 ───
 
 export default function (pi: ExtensionAPI) {
-	// cron job 活在本进程里，销毁进程等于丢掉排期：登记成忙探测，供 pi-herdr-agent 的空闲销毁使用。
-	registerBusyProbe("pi-cron", () => store().jobs.length > 0);
+	// 视图在扩展自己的 agent 事件 handler 之前创建：settle 时 `run` 已经先落成 false。
+	const activity = createActivityView(pi);
 
 	// ─── 调度器 ───
 
@@ -173,6 +173,19 @@ export default function (pi: ExtensionAPI) {
 	let currentCtx: ExtensionContext | undefined;
 
 	const jobs = (): CronJob[] => store().jobs;
+
+	/** 把 cron 快照发到活动状态总线：pending 进 working，scheduled 只保活。 */
+	const publishActivity = (): void => {
+		const now = Date.now();
+		const list = jobs();
+		publishCron(pi, {
+			pending: list.filter((job) => job.backlog > 0 || job.nextFireAt <= now).length,
+			scheduled: list.length,
+		});
+	};
+
+	onActivityHello(pi, publishActivity);
+	publishActivity();
 
 	function nextRun(job: CronJob, from: number): number {
 		const fields = parseCron(job.cron);
@@ -204,6 +217,7 @@ export default function (pi: ExtensionAPI) {
 			clearTimeout(timer);
 			timer = null;
 		}
+		publishActivity();
 		const next = earliestFire();
 		if (next === null) return;
 
@@ -285,17 +299,49 @@ export default function (pi: ExtensionAPI) {
 		if (!job.recurring && !Number.isFinite(job.nextFireAt)) removeJob(job.id);
 	}
 
+	/** 能插入新消息：本进程没有 run/compaction，且整棵树没有 bg / working 子代理。 */
+	const canWake = (): boolean => Boolean(currentCtx?.isIdle() && !activity.state.busyForCron);
+
+	let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+	let waking = false;
+
+	/** 等一次事件循环再投递：让 settle 的其它 handler 和活动视图先落定。 */
+	function scheduleWake(): void {
+		if (wakeTimer !== undefined) return;
+		wakeTimer = setTimeout(() => {
+			wakeTimer = undefined;
+			if (waking || !canWake()) return;
+			const waiting = jobs().filter((job) => job.backlog > 0);
+			if (waiting.length === 0) return;
+			waiting.sort((a, b) => a.createdAt - b.createdAt);
+			waking = true;
+			try {
+				deliver(waiting[0]!);
+			} finally {
+				waking = false;
+			}
+			arm();
+		}, 0);
+		wakeTimer.unref?.();
+	}
+
+	// bg 结束、子代理停下、run settle 都会让 busyForCron 变回 false：这时补一次欠跑。
+	activity.onChange((state) => {
+		if (!state.busyForCron) scheduleWake();
+	});
+
 	/**
 	 * 创建后的首次执行（D6：创建即执行，仅循环任务）。
-	 * 与定期触发同一通道：空闲才注入；忙碌（含 ctx 未知）时记欠跑，agent_settled 后补跑，
-	 * 绝不 steer 打断进行中的会话。idle 分支复用 deliver，保证两条路径行为逐字一致。
+	 * 与定期触发同一通道：整棵树空闲才注入；忙碌时记欠跑，等活动状态变空闲后补跑。
 	 */
 	function runImmediately(job: CronJob): void {
-		if (currentCtx && currentCtx.isIdle()) {
+		if (canWake()) {
 			deliver(job);
+			arm();
 			return;
 		}
 		job.backlog += 1;
+		arm();
 	}
 
 	function tick(): void {
@@ -306,8 +352,8 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 
-		// agent 忙：只记欠跑并推进排期，等空闲后补一次
-		if (!currentCtx || !currentCtx.isIdle()) {
+		// 整棵树还有活：只记欠跑并推进排期，等 idle 后补一次。
+		if (!canWake()) {
 			for (const t of due) {
 				t.backlog += 1;
 				t.nextFireAt = t.recurring ? nextRun(t, now) : Number.POSITIVE_INFINITY;
@@ -318,7 +364,7 @@ export default function (pi: ExtensionAPI) {
 
 		due.sort((a, b) => a.nextFireAt - b.nextFireAt);
 		const first = due[0]!;
-		// 同批其余 cron job 记为欠跑，等 agent 空闲后逐个补（serialize 触发，避免并发注入）
+		// 同批其余 cron job 记为欠跑，等空闲后逐个补（serialize 触发，避免并发注入）
 		for (const t of due) {
 			if (t === first) continue;
 			t.backlog += 1;
@@ -332,6 +378,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		currentCtx = ctx;
+		publishActivity();
 		arm();
 	});
 
@@ -340,9 +387,13 @@ export default function (pi: ExtensionAPI) {
 			clearTimeout(timer);
 			timer = null;
 		}
+		if (wakeTimer !== undefined) {
+			clearTimeout(wakeTimer);
+			wakeTimer = undefined;
+		}
 	});
 
-	// 空闲后补跑欠下的 cron job；一次补一个，触发的新一轮结束后会再次 settle
+	// 收工后补欠跑；一次一个，下一次 settle / 活动状态变空闲再补下一个。
 	pi.on("agent_settled", (event, ctx) => {
 		currentCtx = ctx;
 		// 手动打断（Esc）：不补跑。用户按 Esc 是要「停」，此刻再注一条延迟的触发等于无视打断，
@@ -352,11 +403,7 @@ export default function (pi: ExtensionAPI) {
 			arm();
 			return;
 		}
-		const waiting = jobs().filter((t) => t.backlog > 0);
-		if (waiting.length > 0) {
-			waiting.sort((a, b) => a.createdAt - b.createdAt);
-			deliver(waiting[0]!);
-		}
+		scheduleWake();
 		arm();
 	});
 

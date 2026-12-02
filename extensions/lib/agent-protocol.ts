@@ -5,7 +5,7 @@
  * hc 自己会给「发给 agent 的消息」套一层 `<hc from="t4m">…</hc>`（`notes = false` 时才不套），
  * 所以解析时先剥这层。
  *
- *   <agent_message from="a7k2" name="reviewer" type="task">
+ *   <agent_message from="a7k2" name="reviewer" type="ask">
  *     <content>
  *       正文
  *     </content>
@@ -14,7 +14,7 @@
  *     </note>
  *   </agent_message>
  *
- * type：task（派活）/ reply（回信）/ notice（扩展通知）。`<note>` 只在 task 带。
+ * type：ask（要回）/ send（不用回）/ reply（回信）/ notice（扩展通知）。`<note>` 只在 ask 带。
  * 正文统一缩进 4 格，解析时剥回；首尾由扩展生成，模型只写 content。
  *
  * 发送方地址就是 `from`：寻址一律用 id，发送时用 id 反查终端。
@@ -22,8 +22,8 @@
 
 import { piHerdrAgentPrompt } from "../prompt/pi-herdr-agent.ts";
 
-/** 消息类型：派活、回信、扩展通知。 */
-export type AgentMessageType = "task" | "reply" | "notice";
+/** 消息类型：要回、不用回、回信、扩展通知。 */
+export type AgentMessageType = "ask" | "send" | "reply" | "notice";
 
 /** 解析出来的信封。 */
 export interface AgentEnvelope {
@@ -31,7 +31,7 @@ export interface AgentEnvelope {
 	from: string;
 	/** 发送方的显示名（可缺省）。 */
 	name?: string;
-	/** task / reply / notice。 */
+	/** ask / send / reply / notice。 */
 	type: AgentMessageType;
 	/** `<content>` 里的正文，缩进已剥掉。 */
 	body: string;
@@ -40,13 +40,13 @@ export interface AgentEnvelope {
 export interface AgentEnvelopeInput {
 	from: string;
 	name?: string;
-	/** 缺省按 task 处理。 */
+	/** 缺省按 ask 处理。 */
 	type?: AgentMessageType;
 	body: string;
 }
 
 const HEADER_PATTERN =
-	/^<agent_message\s+from="([^"]+)"(?:\s+name="([^"]*)")?\s+type="(task|reply|notice)">[ \t]*\r?\n?/;
+	/^<agent_message\s+from="([^"]+)"(?:\s+name="([^"]*)")?\s+type="(ask|send|reply|notice)">[ \t]*\r?\n?/;
 const CONTENT_OPEN = "<content>";
 const CONTENT_CLOSE = "</content>";
 /** 正文缩进：格式化时加、解析时剥。 */
@@ -80,14 +80,14 @@ function dedentBody(raw: string): string {
 	return body.trim() ? body : "";
 }
 
-/** 拼一条完整消息：根元素 + content（+ task 的 note）。 */
+/** 拼一条完整消息：根元素 + content（+ ask 的 note）。 */
 export function formatAgentEnvelope(envelope: AgentEnvelopeInput): string {
-	const type = envelope.type ?? "task";
+	const type = envelope.type ?? "ask";
 	const name = envelope.name ? ` name="${clean(envelope.name)}"` : "";
 	const lines = [`<agent_message from="${clean(envelope.from)}"${name} type="${type}">`, `  ${CONTENT_OPEN}`];
 	if (envelope.body) lines.push(indentBody(envelope.body));
 	lines.push(`  ${CONTENT_CLOSE}`);
-	if (type === "task") {
+	if (type === "ask") {
 		lines.push("  <note>", `${INDENT}${piHerdrAgentPrompt.protocol.note}`, "  </note>");
 	}
 	lines.push("</agent_message>");

@@ -1,94 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { hasRunningSubagents } from "../extensions/lib/subagents.ts";
-
-const MANAGER_KEY = Symbol.for("pi-subagents:manager");
-/** globalThis 按符号索引的视图，测试里用来装卸假注册表。 */
-const globalRef = globalThis as unknown as Record<symbol, unknown>;
-
-/** 卸掉假注册表，恢复「未安装 pi-subagents」状态。 */
-function removeRegistry(): void {
-	delete globalRef[MANAGER_KEY];
-}
-
-// ─── lib/subagents：存活探测的容错口径 ───
-
-test("未安装 pi-subagents 时视为没有子 agent", () => {
-	removeRegistry();
-	assert.equal(hasRunningSubagents(), false);
-});
-
-test("注册表形状不符（hasRunning 非函数）视为没有子 agent", () => {
-	globalRef[MANAGER_KEY] = { hasRunning: "not-a-function" };
-	try {
-		assert.equal(hasRunningSubagents(), false);
-	} finally {
-		removeRegistry();
-	}
-});
-
-test("注册表缺 hasRunning 成员视为没有子 agent", () => {
-	globalRef[MANAGER_KEY] = {};
-	try {
-		assert.equal(hasRunningSubagents(), false);
-	} finally {
-		removeRegistry();
-	}
-});
-
-test("hasRunning 抛错视为没有子 agent", () => {
-	globalRef[MANAGER_KEY] = {
-		hasRunning: () => {
-			throw new Error("boom");
-		},
-	};
-	try {
-		assert.equal(hasRunningSubagents(), false);
-	} finally {
-		removeRegistry();
-	}
-});
-
-test("hasRunning 为 true 表示有子 agent 在跑", () => {
-	globalRef[MANAGER_KEY] = { hasRunning: () => true };
-	try {
-		assert.equal(hasRunningSubagents(), true);
-	} finally {
-		removeRegistry();
-	}
-});
-
-test("hasRunning 为 false 表示没有子 agent", () => {
-	globalRef[MANAGER_KEY] = { hasRunning: () => false };
-	try {
-		assert.equal(hasRunningSubagents(), false);
-	} finally {
-		removeRegistry();
-	}
-});
-
-test("非 true 真值严格按没有子 agent 处理", () => {
-	globalRef[MANAGER_KEY] = { hasRunning: () => 1 as unknown as boolean };
-	try {
-		assert.equal(hasRunningSubagents(), false);
-	} finally {
-		removeRegistry();
-	}
-});
-
-// ─── pi-notify 接线：settle 时按子 agent 存活决定是否发通知 ───
+import { ACTIVITY_CHANNELS } from "../extensions/lib/activity.ts";
 
 type SettleHandler = (event: { aborted?: boolean }, ctx: { mode: string }) => Promise<void> | void;
 
 interface Setup {
-	/** 触发已注册的 agent_settled handler */
+	/** 触发已注册的 agent_settled handler，并等通知的 setTimeout 落地。 */
 	fire: (options?: { aborted?: boolean; mode?: string }) => Promise<void>;
-	/** handler 期间写进 stdout 的转义序列（即通知报文），取后不清零 */
+	/** handler 期间写进 stdout 的转义序列（即通知报文），取后不清零。 */
 	oscWrites: () => string[];
-	/** 装上假注册表，模拟 pi-subagents 已激活 */
-	setRegistry: (hasRunning: () => boolean) => void;
-	/** 还原 stdout、platform、环境变量与注册表 */
+	/** 发布一个活动源快照。 */
+	emit: (channel: string, data: unknown) => void;
+	/** 还原 stdout、platform 与环境变量。 */
 	restore: () => void;
 }
 
@@ -106,9 +30,25 @@ async function setup(): Promise<Setup> {
 	const { default: notifyExtension } = await import(`../extensions/pi-notify.ts?run=${moduleSeq++}`);
 
 	const handlers = new Map<string, SettleHandler>();
+	const eventHandlers = new Map<string, Set<(data: unknown) => void>>();
+	const events = {
+		emit(channel: string, data: unknown) {
+			for (const handler of eventHandlers.get(channel) ?? []) handler(data);
+		},
+		on(channel: string, handler: (data: unknown) => void) {
+			const set = eventHandlers.get(channel) ?? new Set();
+			eventHandlers.set(channel, set);
+			set.add(handler);
+			return () => set.delete(handler);
+		},
+	};
 	const pi = {
-		on: (event: string, handler: SettleHandler) => handlers.set(event, handler),
+		on: (event: string, handler: SettleHandler) => {
+			handlers.set(event, handler);
+			return () => handlers.delete(event);
+		},
 		getSettings: () => ({}),
+		events,
 	};
 	notifyExtension(pi as never);
 
@@ -121,20 +61,25 @@ async function setup(): Promise<Setup> {
 
 	const chunks: string[] = [];
 	const originalWrite = process.stdout.write;
-	process.stdout.write = ((chunk: unknown) => {
-		chunks.push(String(chunk));
-		return true;
+	process.stdout.write = ((chunk: unknown, ...rest: unknown[]) => {
+		const text = String(chunk);
+		// 只拦截 OSC 报文；其它输出（包括 node:test reporter）必须原样转发，
+		// 否则 process 隔离下测试事件会被吞掉。
+		if (text.includes("]")) {
+			chunks.push(text);
+			return true;
+		}
+		return originalWrite.call(process.stdout, chunk as string, ...(rest as any[]));
 	}) as typeof process.stdout.write;
 
 	return {
 		async fire({ aborted = false, mode = "tui" } = {}) {
 			chunks.length = 0;
 			await handlers.get("agent_settled")!({ aborted }, { mode });
+			await new Promise((resolve) => setTimeout(resolve, 5));
 		},
 		oscWrites: () => chunks.filter((chunk) => chunk.includes("\x1b]")),
-		setRegistry(hasRunning) {
-			globalRef[MANAGER_KEY] = { hasRunning };
-		},
+		emit: (channel, data) => events.emit(channel, data),
 		restore() {
 			process.stdout.write = originalWrite;
 			Object.defineProperty(process, "platform", platformDescriptor);
@@ -143,23 +88,11 @@ async function setup(): Promise<Setup> {
 				if (v === undefined) delete process.env[k];
 				else process.env[k] = v;
 			}
-			removeRegistry();
 		},
 	};
 }
 
-test("有子 agent 在跑时 settle 不通知", async () => {
-	const t = await setup();
-	try {
-		t.setRegistry(() => true);
-		await t.fire();
-		assert.deepEqual(t.oscWrites(), []);
-	} finally {
-		t.restore();
-	}
-});
-
-test("没有子 agent 时 settle 照常通知", async () => {
+test("没有活动源时 settle 照常通知", async () => {
 	const t = await setup();
 	try {
 		await t.fire();
@@ -172,16 +105,56 @@ test("没有子 agent 时 settle 照常通知", async () => {
 	}
 });
 
-test("子 agent 结束后（hasRunning 翻 false）恢复通知", async () => {
+test("有限 bg 任务仍在跑时 settle 不通知", async () => {
 	const t = await setup();
 	try {
-		let running = true;
-		t.setRegistry(() => running);
+		t.emit(ACTIVITY_CHANNELS.bg, { running: 1, services: 0 });
 		await t.fire();
 		assert.deepEqual(t.oscWrites(), []);
-		running = false;
+	} finally {
+		t.restore();
+	}
+});
+
+test("正在工作的子代理仍算任务 working，settle 不通知", async () => {
+	const t = await setup();
+	try {
+		t.emit(ACTIVITY_CHANNELS.children, { working: 1, live: 1 });
+		await t.fire();
+		assert.deepEqual(t.oscWrites(), []);
+	} finally {
+		t.restore();
+	}
+});
+
+test("idle 子代理只保活，不压完成通知", async () => {
+	const t = await setup();
+	try {
+		t.emit(ACTIVITY_CHANNELS.children, { working: 0, live: 1 });
 		await t.fire();
 		assert.equal(t.oscWrites().length, 1);
+	} finally {
+		t.restore();
+	}
+});
+
+test("bg service 不参与 working，settle 照常通知", async () => {
+	const t = await setup();
+	try {
+		t.emit(ACTIVITY_CHANNELS.bg, { running: 0, services: 1 });
+		await t.fire();
+		assert.equal(t.oscWrites().length, 1);
+	} finally {
+		t.restore();
+	}
+});
+
+test("待触发的 cron 仍在跑时 settle 不通知", async () => {
+	const t = await setup();
+	try {
+		t.emit(ACTIVITY_CHANNELS.cron, { pending: 1, scheduled: 1 });
+		await t.fire();
+		assert.deepEqual(t.oscWrites(), []);
 	} finally {
 		t.restore();
 	}

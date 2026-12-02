@@ -21,6 +21,10 @@ export interface BgJob {
 	label: string;
 	/** 工具入参原样保留，供 `bg_ops show` 显示命令/脚本 */
 	input?: Record<string, unknown>;
+	/** true = 长期服务：没有 1 小时硬上限，也不计入 working；默认 false = 有限任务。 */
+	service?: boolean;
+	/** 被 1 小时硬上限中止；只影响结果文案与排错。 */
+	timedOut?: boolean;
 	startedAt: number;
 	status: BgStatus;
 	exitCode?: number;

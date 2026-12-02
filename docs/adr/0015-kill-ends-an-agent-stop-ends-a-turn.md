@@ -1,5 +1,7 @@
 # 结束 agent 的动作叫 kill，stop 只表示这一轮结束
 
+> **部分被取代**：通知 `It stopped without replying.` 不再由等待方在 `idle` / `done` 时发；停住提醒改由收件方在 `agent_before_settle` 里处理，见 [ADR-0016](0016-reply-duty-and-event-driven-ledger.md)。`kill` / `exited` / `stopped` 的命名结论仍然有效。
+
 ## 背景
 
 `agent_job` 的第三个动作曾经叫 `kill`，`agent-messaging-redesign` 那轮改成了 `stop`（`.scratch/pi-herdr-agent/agent-messaging-redesign.md` 的待办里还留着 `kill` → `stop`）。改名之后 `stop` 一词承担了三件事：
