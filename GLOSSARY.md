@@ -112,34 +112,10 @@ _Avoid_: 会话级、session-only、durable、持久化
 当前进程中全部 cron job 的集合，是 `cron` 工具与 `/cron` 命令共同的真相来源。
 _Avoid_: 任务清单、调度表、registry
 
-### 活动状态（lib/activity.ts）
-
-**活动状态 (activity state)**：
-本进程的 run、bg、cron、子终端的统一快照，经 `pi.events` 由来源扩展发布，消费者用 `createActivityView()` 订阅。它不是 OSC，也不是 globalThis 探针。
-
-**oscWorking**：
-父代理自己的 OSC 7501 是否应为 working：`run || bgRunning > 0 || cronPending > 0`。不含子代理。消费者：pi-herdr-agent 的 OSC 适配器。完成通知请用更宽的 taskWorking。
-
-**busyForCron**：
-cron 的唤醒门禁：`run || bgRunning > 0 || childrenWorking > 0`。不含 `cronPending`（避免自锁）、service、未来排期、idle 子终端。消费者：pi-cron。
-
-**taskWorking**：
-任务级 working：`oscWorking || busyForCron`，即 run、有限 bg、待触发 cron、正在工作的子终端。不含 service、未来排期、idle 子终端。消费者：pi-notify、pi-title。
-
-**keepAlive**：
-进程是否还有必须保住的东西：`busyForCron || bgServices > 0 || cronPending > 0 || cronScheduled > 0 || childrenLive > 0`。消费者：pi-herdr-agent 的空闲销毁。
-
-**service 任务 (service job)**：
-`bash_bg` / `codemode_bg` 带 `service: true` 的常驻进程：没有 1 小时硬上限、不参与 working，但仍占并发名额并阻止空闲销毁。
-_Avoid_: daemon、常驻任务、后台服务
-
-**OSC 7501 适配器 (program status adapter)**：
-`lib/program-status.ts` 在 stdout 上把内核的 `done` / `idle` 压成 `working`（活动状态仍为 working 时），活动结束后补写原状态；`blocked` / `error` / `clear` 放行。只在 pi-herdr-agent 的 TTY/hc 环境安装。
-
 ### 完成通知（pi-notify）
 
 **完成通知 (completion notification)**：
-主 agent settle 且活动状态 `taskWorking` 为假时发出的桌面通知；有限 bg 任务、待触发的 cron 或正在工作的子代理仍在跑、herdr 子 agent 会话（有 `PI_AGENT_ID`）、中止与非交互模式一律静默。`service` 后台进程和 idle 子代理不计入 `taskWorking`。
+主 agent settle 且没有有限 bg 任务、待触发的 cron 或正在工作的子代理时发出的桌面通知；herdr 子 agent 会话（有 `PI_AGENT_ID`）、中止与非交互模式一律静默。`service` 后台进程和 idle 子代理不阻止通知。
 _Avoid_: 结束提醒、done 提示
 
 ### 顺带分派（pi-btw）
@@ -165,10 +141,6 @@ _Avoid_: 检查点、断点、checkpoint、断点续跑
 _Avoid_: 临时会话、备份会话、dump
 
 ### 标题与标签（pi-title）
-
-**标题动画 (title animation)**：
-非 herdr 终端里用 `⠂` / `⠐` 两帧轮换窗口标题，表示 agent 仍在工作。动画跟随 `taskWorking`：本进程 run、有限 bg 任务、待触发 cron、正在工作的子代理都让它继续；service、未来 cron、idle 子代理不启动。herdr 两代都不修改窗口标题。
-_Avoid_: 标题 spinner、title 动画
 
 **旧 herdr (legacy herdr)**：
 第一代 herdr 终端复用器，以 `HERDR_ENV=1` + `HERDR_TAB_ID` + `HERDR_BIN_PATH` 声明环境；标签 id 由 env 直接给出，操作走 `herdr` CLI。
@@ -263,7 +235,7 @@ _Avoid_: 停止、停了、结束
 _Avoid_: stop、terminate、shutdown、关闭工具
 
 **销毁倒计时 (destroy countdown)**：
-子 agent 空闲满 `destroy_time`（默认 180 秒）后自行退出、由 hc 删掉终端的机制；`0` 表示永不销毁。只有「安静」时才计时——活动状态的 `keepAlive` 为假：没有 bg（任务或 service）、cron 排期、活着的子终端。任何新入站立即清零。销毁只回收终端与进程，会话文件仍在磁盘上，可按 id resume。
+子 agent 空闲满 `destroy_time`（默认 180 秒）后自行退出、由 hc 删掉终端的机制；`0` 表示永不销毁。只有「安静」时才计时——没有 bg（任务或 service）、cron 排期、活着的子终端。任何新入站立即清零。销毁只回收终端与进程，会话文件仍在磁盘上，可按 id resume。
 _Avoid_: TTL、超时、idle timeout、GC、回收
 
 **消息信封 (agent message)**：

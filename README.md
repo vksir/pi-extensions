@@ -21,7 +21,7 @@ node --test tests/*.test.ts
 |------|------|
 | [pi-balance](extensions/pi-balance.ts) | 查询 AI 模型提供商余额/额度（支持 DeepSeek、Moonshot、OpenRouter、OpenAI Codex、OpenCode Go、智谱 GLM）；`/balance` 列支持的 Provider，`/balance all` 查全部，`/balance <provider>` 查单个 |
 | [pi-notify](extensions/pi-notify.ts) | 任务完成后发送桌面通知（支持 iTerm2、Kitty、Ghostty、WezTerm、Windows Terminal）；需 Pi ≥ 1.3.0 |
-| [pi-title](extensions/pi-title.ts) | Agent 运行时在窗口标题显示旋转动画（跟随 `taskWorking`：有限 bg、待触发 cron、working 子代理也算），结束后恢复原标题；herdr 环境（两代）不修改窗口标题，`/name` 更名与会话启动（resume / `/reload` / 切换会话）时同步重命名所在标签（旧 herdr 经 CLI 直接寻址，herdr app 经 herdr-app CLI ls 寻址）；进程内子会话（ctx.mode 非 "tui"）不参与标题与标签管理 |
+| [pi-title](extensions/pi-title.ts) | Agent 运行时在窗口标题显示旋转动画（有限 bg、待触发 cron、working 子代理也算），结束后恢复原标题；herdr 环境（两代）不修改窗口标题，`/name` 更名与会话启动（resume / `/reload` / 切换会话）时同步重命名所在标签（旧 herdr 经 CLI 直接寻址，herdr app 经 herdr-app CLI ls 寻址）；进程内子会话（ctx.mode 非 "tui"）不参与标题与标签管理 |
 | [pi-token-stats](extensions/pi-token-stats.ts) | 统计 Token 用量（`/token`），写入 SQLite，按天/模型出图；`/token rate [1h]` 看时间窗内所有模型的速率（每个模型一行，最近用过的在前）；两块报告文案统一英文；footer 状态行里插入最近一次响应的首字时间与输出速率（`R1.5M 0.9s 42t/s CH97.1%`） |
 | [pi-context](extensions/pi-context.ts) | `/context` 触发一次空转请求，导出这次请求的系统提示词与工具声明（含 codemode 动态描述），两者同源 |
 | [pi-cron](extensions/pi-cron.ts) | 进程级 cron job：`cron` 工具（create / list / delete）按 cron 表达式反复把一段 prompt 交给 agent；人工入口是 `/cron [间隔] [once] <prompt>`（省略间隔按 `15m`）、`/cron list`、`/cron delete [id]` |
@@ -238,7 +238,7 @@ node --test 'tests/pi-bg.test.ts'
 
 ### 子 agent（herdr-agent）
 
-子 agent 跑在 herdr-core（hc）的终端树里：每个 agent 都是 headless hc 终端里一个**交互式 pi** 进程，herdr-app 把它挂在父 tab 下当 sub-agent 显示（`agent.focus` 可临时给它一个 pane），pi 退出即销毁终端。只在 herdr app + hc 环境注册（`HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET` 都在）。设计取舍见 [ADR-0007](docs/adr/0007-herdr-subagents-live-in-hc-terminal-tree.md)；活动状态、OSC 适配与 bg/cron 门禁见 [ADR-0017](docs/adr/0017-activity-state-and-osc-status.md)；字段与组合速查见 [activity-state-model](docs/activity-state-model.md)。
+子 agent 跑在 herdr-core（hc）的终端树里：每个 agent 都是 headless hc 终端里一个**交互式 pi** 进程，herdr-app 把它挂在父 tab 下当 sub-agent 显示（`agent.focus` 可临时给它一个 pane），pi 退出即销毁终端。只在 herdr app + hc 环境注册（`HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET` 都在）。设计取舍见 [ADR-0007](docs/adr/0007-herdr-subagents-live-in-hc-terminal-tree.md)；活动状态、OSC 适配与 bg/cron 门禁见 [ADR-0017](docs/adr/0017-activity-state-and-osc-status.md)。
 
 两个工具：
 
@@ -275,7 +275,7 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 - **派发**：收到 agent 消息一律原样交给 pi：空闲就起一轮，忙就按 pi 的 steering / follow-up 模式插进当前轮；扩展不吞消息、不排队、不合并。收工时如果自己还欠着 `ask` 的回信：先用 `agent_before_settle` 提醒自己一次并续一轮，仍不回就给对方补一条 `type="notice"`。设计取舍见 [ADR-0012](docs/adr/0012-agent-replies-are-sends.md)、[ADR-0013](docs/adr/0013-inbound-messages-are-inserted-not-queued.md) 与 [ADR-0016](docs/adr/0016-reply-duty-and-event-driven-ledger.md)。
 - **等回信**：发出的 `ask` 记一笔（同一目标一条）；收到任意一条 `reply` 或对方的 `notice` 就整笔销掉；`send` 是单向消息，不记账。A 只订阅 hc 事件，不轮询：`blocked` / `error` 发提醒，`finished` / `removed` 核一次并补 `It exited without replying.`；`idle` / `done` 的停住提醒归对方自己（`agent_before_settle`）。收工前的催回信在 TUI 里显示为 `reply_reminder` 卡片；通知先发成功再销账，发不出去留账，等下一次事件再试。
 - **空闲销毁**：子 agent 在 settle 之后开始计时，安静满 `destroy_time`（默认 180 秒）就自己 `ctx.shutdown()`，pi 退出后 hc 按 `rm: true` 删掉终端；会话文件仍在磁盘上，按 id `resume` 就能回来。`0` 表示永不销毁。
-- 只有「安静」才计时：活动状态的 `keepAlive` 为假——没有 bg（任务或 service）、没有 cron 排期、没有活着的子终端。来源经 `pi.events` 汇总到 `lib/activity.ts`；没加载的扩展按「没有活动」处理。任何新入站（`send` / 人打字 / cron 投递）立即清零。
+- 只有「安静」才计时：没有 bg（任务或 service）、没有 cron 排期、没有活着的子终端。任何新入站（`send` / 人打字 / cron 投递）立即清零。
 - 每 30 秒一拍检查，销毁最多迟到一拍；`hc.list` 读不到时按「忙」处理。一个 `destroy_time: 0` 的子 agent 会永久钉住父 agent（父永远有子），要收尾就用 `kill` 或删 cron。
 - 树深最多三层（root → 子 → 孙），深度 2 的 agent 不再注册 `agent`。
 - resume 不允许换模型 / 思考级别：传了与会话记录不一致的值直接报错（避免缓存整体未命中）。
@@ -294,7 +294,7 @@ node --test 'tests/pi-herdr-agent.test.ts'
 
 pi-notify 仅在交互 TUI 模式发通知，RPC/JSON/print 等非交互模式下静默。
 
-settle 之后如果任务级 `taskWorking` 仍为真（还有有限 bg 任务、待触发的 cron、正在工作的子代理），不发通知——这些活结束会再起一轮，等真正空闲时再提示。`service` 后台进程和 idle 子代理不计入 `taskWorking`，不压住父代理的通知。作为 herdr 子 agent 运行的会话（有 `PI_AGENT_ID`）同样不通知：它的一轮结束不是人在等的那件事。
+settle 之后如果还有有限 bg 任务、待触发的 cron 或正在工作的子代理，不发通知——这些活结束会再起一轮，等真正空闲时再提示。`service` 后台进程和 idle 子代理不压住父代理的通知。作为 herdr 子 agent 运行的会话（有 `PI_AGENT_ID`）同样不通知：它的一轮结束不是人在等的那件事。
 
 在两代 [herdr](https://herdr.dev) 终端环境中（旧 herdr 注入 `HERDR_ENV=1`，或 herdr-core 注入 `HC_TERMINAL_ID`）默认启用；如需在 herdr 中禁用，在 settings.json 中配置：
 
