@@ -364,12 +364,11 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	interface ReplyEntry {
 		name?: string;
 		address: string;
-		pending: number;
 		/** 发出去的那一刻：它一直没开工时，启动宽限从这里算。 */
 		sentAt: number;
-		/** 本周期见过它在 working：见过就不受启动宽限限制。 */
+		/** 见过它在 working：见过就不受启动宽限限制。 */
 		started?: boolean;
-		/** 本周期已经就「它没回信」通知过一次（停住 / 退出都算）。 */
+		/** 这笔账已经就「它没回信」通知过一次（停住 / 退出都算）；再发一条才算新账。 */
 		told?: boolean;
 		/** 目标终端的事件订阅；目标还活着时一直挂着。 */
 		watch?: HcSubscription;
@@ -379,8 +378,9 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	}
 
 	/**
-	 * 发出去、还没等到回信的目标。收到该目标的回复就销账；
-	 * 目标整个子树都退出了才补一条「退出了没回信」，免得发消息的一方永远等下去。
+	 * 发出去、还没等到回信的目标。收到该目标任意一条回信就销账——对方常把几条任务
+	 * 合成一条结论回，按条递减会让账永远清不掉。目标整个子树都退出了才补一条
+	 * 「退出了没回信」，免得发消息的一方永远等下去。
 	 */
 	const awaitingReply = new Map<string, ReplyEntry>();
 	let replyWatchTimer: (() => void) | undefined;
@@ -530,9 +530,10 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	/**
-	 * 目标不干活了：`working` 只复位标记，`idle` / `done` / `blocked` / `error`
-	 * 都发一条「它没回信」。同一段停止只报一次（`told`）；它重新开工、或者
-	 * 我又发了一条，才算新的一段。退出（`gone`）交给退出路径：那里要核整棵子树。
+	 * 目标不干活了：`working` 只记下「开工过」，`idle` / `done` / `blocked` / `error`
+	 * 都发一条「它没回信」。同一笔账只报一次（`told`）——重新开工不复位：cron 自行
+	 * 唤醒的目标每几分钟就 working → idle 一次，跟着重复报会把通知变成新的消息源。
+	 * 只有我再发一条才算新账。退出（`gone`）交给退出路径：那里要核整棵子树。
 	 *
 	 * `fromPolling` 是轮询看到的：它分不出「刚变成这样」和「一直这样」，
 	 * 所以没见过目标开工时先留一段启动宽限；有事件时只看真变化，不必等。
@@ -546,9 +547,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		if (awaitingReply.get(id) !== entry) return;
 		const work = workStateOf(terminal);
 		if (work === "working") {
-			// 又开工了：下一次停下是新的一段。
 			entry.started = true;
-			entry.told = undefined;
 			return;
 		}
 		if (entry.told || work !== "stopped") return;
@@ -692,9 +691,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	/**
-	 * 记一笔「等它回信」，并开始盯。同一目标发几条就记几次：
-	 * 收到一条 `reply` 只销一笔，剩下的仍然算没回。
-	 * 直接子终端交给 children watch；其余目标单独订一条。
+	 * 记一笔「等它回信」，并开始盯。同一目标只记一笔：收到任意一条 `reply` 就整笔销掉，
+	 * 再发一条才重新记账。直接子终端交给 children watch；其余目标单独订一条。
 	 */
 	const expectReply = async (
 		peer: { id: string; name?: string },
@@ -706,7 +704,6 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		let entry: ReplyEntry;
 		if (existing) {
 			entry = existing;
-			entry.pending += 1;
 			entry.name = peer.name ?? entry.name;
 			// 我又发了一条：新的一段，之前那次「没回信」不再算数。
 			entry.sentAt = now();
@@ -718,7 +715,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				entry.watch = undefined;
 			}
 		} else {
-			entry = { name: peer.name, address, pending: 1, sentAt: now() };
+			entry = { name: peer.name, address, sentAt: now() };
 			awaitingReply.set(peer.id, entry);
 		}
 
@@ -803,14 +800,9 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		stopDestroyCountdown();
 
 		const handleEnvelope = (raw: string, envelope: AgentEnvelope): void => {
-			// 只有 reply 销账：task 是新活，不是对我那条消息的回答。
-			if (envelope.type === "reply") {
-				const entry = awaitingReply.get(envelope.from);
-				if (entry) {
-					entry.pending -= 1;
-					if (entry.pending <= 0) dropReplyEntry(envelope.from);
-				}
-			}
+			// 只有 reply 销账：task 是新活，不是对我那条消息的回答。一条就整笔销掉：
+			// 对方常把几条任务合成一条结论回，按条递减会让账永远清不掉。
+			if (envelope.type === "reply") dropReplyEntry(envelope.from);
 
 			// 原文不进 TUI：转成自定义消息，模型看到的还是同一份 XML，界面画成卡片。
 			// 忙时 steer 插进当前轮，闲时起一轮 —— 与 pi 的原生插入语义一致。

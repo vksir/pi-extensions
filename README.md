@@ -272,7 +272,7 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 约束：
 
 - **派发**：我不再区分发送方。收到的 agent 消息一律原样交给 pi：空闲就起一轮，忙就按 pi 的 steering / follow-up 模式插进当前轮；扩展不吞消息、不排队、不合并。收工时扩展一条消息也不发：回不回、回给谁，由 agent 自己用 `send` 决定。设计取舍见 [ADR-0012](docs/adr/0012-agent-replies-are-sends.md) 与 [ADR-0013](docs/adr/0013-inbound-messages-are-inserted-not-queued.md)。
-- **等回信**：每次给某个 agent 发消息记一笔账（同一目标发几条就记几笔），收到一条 `type="reply"` 销一笔；`task` 是新活，不销账。每 10 秒查一次它整棵子树的存活，子树全退了账还没清，就给本地 agent 补一条 `<agent_message … type="notice">It exited without replying.</agent_message>`。这是扩展唯一自己发的消息。
+- **等回信**：给某个 agent 发消息记一笔账（同一目标只记一笔），收到任意一条 `type="reply"` 就整笔销掉——对方常把几条任务合成一条结论回；`task` 是新活，不销账。每 10 秒查一次它整棵子树的存活，子树全退了账还没清，就给本地 agent 补一条 `<agent_message … type="notice">It exited without replying.</agent_message>`。它停住（`idle` / `done`）时也补一条，同一笔账只补一次，cron 再次唤醒不复位。
 - **空闲销毁**：子 agent 在 settle 之后开始计时，安静满 `destroy_time`（默认 180 秒）就自己 `ctx.shutdown()`，pi 退出后 hc 按 `rm: true` 删掉终端；会话文件仍在磁盘上，按 id `resume` 就能回来。`0` 表示永不销毁。
 - 只有「安静」才计时：还有活的子终端、运行中的后台任务（pi-bg）、进程内子 agent（pi-subagents）、cron job（pi-cron），都不算；中间两项经 `lib/activity.ts` 的忙探测登记表汇总，没加载的扩展按「不忙」处理。任何新入站（`send` / 人打字 / cron 投递）立即清零。
 - 每 30 秒一拍检查，销毁最多迟到一拍；`hc.list` 读不到时按「忙」处理。一个 `destroy_time: 0` 的子 agent 会永久钉住父 agent（父永远有子），要收尾就用 `kill` 或删 cron。

@@ -986,7 +986,7 @@ test("a task from the target does not clear the pending ask", async () => {
 	);
 });
 
-test("each send needs its own reply before the ledger is clear", async () => {
+test("one reply clears every message sent to the target", async () => {
 	const hc = new FakeHc();
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
@@ -1003,17 +1003,15 @@ test("each send needs its own reply before the ledger is clear", async () => {
 	await send();
 	await send();
 
-	// 只回了一条：还剩一笔账，对方挂了仍要通知。
+	// 对方常把几条任务合成一条结论回：一条 reply 就把账销干净，
+	// 之后它退出也不再多一条「没回信」。
 	await pi.emit("input", {
 		type: "input",
 		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }),
 	});
 	hc.terminals = [terminal({ address: "t4m", labels: {} })];
 	await tickOnce(scheduler.ticks.shift());
-	assert.equal(
-		pi.messages.filter((entry) => parseAgentEnvelope(String(entry.message.content))?.type === "notice").length,
-		1,
-	);
+	assert.deepEqual(noticeBodies(pi), []);
 });
 
 test("workStateOf 把每个状态词归到 working / stopped / gone / unknown", () => {
@@ -1077,7 +1075,9 @@ test("with events, a blocked child names what it is waiting for", async () => {
 	assert.deepEqual(noticeBodies(pi), ["It is blocked (permission) and has not replied."]);
 });
 
-test("with events, a child that stops twice without replying is reported twice", async () => {
+test("with events, a target rewoken by cron is reported once per message, not once per stop", async () => {
+	// cron 驱动的目标每几分钟 working → idle 一轮，但它是自己醒的，不是对我这条消息的回答。
+	// 同一笔账只能报一次，否则每次醒来的停住都变成一条通知，通知再驱动下一轮消息。
 	const hc = new FakeHc({ events: true });
 	hc.terminals = withChild();
 	const { pi } = await setup({ hc });
@@ -1088,7 +1088,7 @@ test("with events, a child that stops twice without replying is reported twice",
 	hc.emit("status", "t10", { status: { app: "pi", state: "idle" } });
 	hc.emit("status", "t10", { status: { app: "pi", state: "working" } });
 	hc.emit("status", "t10", { status: { app: "pi", state: "idle" } });
-	assert.deepEqual(noticeBodies(pi), ["It stopped without replying.", "It stopped without replying."]);
+	assert.deepEqual(noticeBodies(pi), ["It stopped without replying."]);
 });
 
 test("a reply does not start a ledger: nobody owes an answer to it", async () => {

@@ -219,11 +219,11 @@ agent 收到消息后自己调用 `agent_ops send` 发回去的回应。扩展�
 _Avoid_: 自动回发、回调、completion、汇报、result
 
 **等回信 (pending reply)**：
-本进程发过消息、还没收到回信的目标。发几条记几笔；只有收到 `type="reply"` 才销一笔，`task` 是新活、不销账。目标整棵子树都退出了账还没清，扩展补一条 `type="notice"` 消息 `It exited without replying.`，免得发消息的一方永远等下去。只在有账时每 10 秒查一次。
+本进程发过消息、还没收到回信的目标。同一目标只记一笔；收到任意一条 `type="reply"` 就整笔销掉（对方常把几条任务合成一条结论回），`task` 是新活、不销账。目标整棵子树都退出了账还没清，扩展补一条 `type="notice"` 消息 `It exited without replying.`，免得发消息的一方永远等下去。只在有账时每 10 秒查一次。
 _Avoid_: 超时、TTL、watchdog、崩溃通知
 
 **轮次停止 (stopped)**：
-目标这一轮干完了（状态 `idle` / `done`），进程还在、还能 `send` 过去；记账还没销就补一条 `It stopped without replying.`。与「退出」是两件事：停下来的 agent 收到消息会重新开工。卡弹窗与以错误收场另有通知（`blocked` / `error`），不归这一条。
+目标这一轮干完了（状态 `idle` / `done`），进程还在、还能 `send` 过去；记账还没销就补一条 `It stopped without replying.`，同一笔账最多报一次——cron 自行唤醒的目标会反复 `working → idle`，不能每次都报。与「退出」是两件事：停下来的 agent 收到消息会重新开工。卡弹窗与以错误收场另有通知（`blocked` / `error`），不归这一条。
 _Avoid_: 退出、结束、kill、关掉
 
 **退出 (exited)**：
