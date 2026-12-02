@@ -180,8 +180,12 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 	/** 有限任务的硬上限；service 任务不受影响。 */
 	const maxTaskRuntimeMs = options.maxTaskRuntimeMs ?? TASK_MAX_RUNTIME_MS;
 
-	/** 把当前 bg 快照发到活动状态总线；service 不计入 working，但仍算保活。 */
-	const publishActivity = (): void => {
+	/**
+	 * 把当前 bg 快照发到活动状态总线；service 不计入 working，但仍算保活。
+	 * `force` 只给 session_shutdown 用：先发一次归零快照，再拒绝所有异步回调的迟到发布。
+	 */
+	const publishActivity = (force = false): void => {
+		if (closed && !force) return;
 		const running = runningJobs(jobs);
 		publishBg(pi, {
 			running: running.filter((job) => job.service !== true).length,
@@ -225,7 +229,8 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			job.status = "killed";
 			job.controller.abort();
 		}
-		publishActivity();
+		// closed 为真，publishActivity(true) 仍会发一次归零快照。
+		publishActivity(true);
 	});
 
 	function readBudgetMs(): number {

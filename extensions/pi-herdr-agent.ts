@@ -196,6 +196,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// 活动视图先于本扩展的 agent_settled handler 创建：settle 时 `run` 已经先落成 false。
 	const activity = createActivityView(pi);
+	/** /reload、/new 等之后旧实例不能再碰 pi/ctx；异步 hc 回调用它闸住。 */
+	let extensionClosed = false;
 	// 唯一的 7501 输出适配器：bg 任务 / 待触发 cron 期间把 done/idle 压成 working。
 	// 只在 TTY 安装：非交互模式没有 7501，也不该碰 stdout。
 	const statusAdapter = process.stdout.isTTY ? installStatusAdapter(() => activity.state.oscWorking) : undefined;
@@ -295,6 +297,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
+		extensionClosed = false;
 		await syncRootId(ctx);
 		warnIfQueueModesAreNotAll(ctx);
 	});
@@ -421,6 +424,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	/** 把子终端快照发到活动状态总线：working 进 busyForCron，live 进 keepAlive。 */
 	const publishChildActivity = (): void => {
+		if (extensionClosed) return;
 		publishChildren(pi, {
 			working: liveChildWorking.size,
 			live: liveChildren?.size ?? 0,
@@ -428,6 +432,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	onActivityHello(pi, () => {
+		if (extensionClosed) return;
 		publishChildActivity();
 		void ensureChildrenWatch();
 	});
@@ -860,6 +865,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	});
 
 	pi.on("session_shutdown", async (event) => {
+		extensionClosed = true;
 		stopDestroyCountdown();
 		for (const cancel of replyGrace.values()) cancel();
 		replyGrace.clear();
@@ -898,7 +904,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	 * `hc.list` 失败时不知道有没有子 agent，按「忙」处理。
 	 */
 	const isQuiet = async (ctx: ExtensionContext): Promise<boolean> => {
-		if (!ctx.isIdle()) return false;
+		if (extensionClosed || !ctx.isIdle()) return false;
 		// 统一活动状态：bg（含 service）、cron（待触发/未来排期）、活子终端都算保活。
 		if (activity.state.keepAlive) return false;
 		if (await ensureChildrenWatch()) {
@@ -921,7 +927,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	const checkDestroy = async (generation: number, ctx: ExtensionContext): Promise<void> => {
-		if (generation !== destroyGeneration || destroyChecking) return;
+		if (extensionClosed || generation !== destroyGeneration || destroyChecking) return;
 		destroyChecking = true;
 		try {
 			const quiet = await isQuiet(ctx);
@@ -936,6 +942,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			if (destroyQuietSince === undefined) destroyQuietSince = stamp;
 			if (stamp - destroyQuietSince < destroyTime * 1000) return;
 
+			if (extensionClosed) return;
 			stopDestroyCountdown();
 			ctx.shutdown();
 		} finally {
@@ -945,12 +952,12 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	/** settle 之后武装倒计时；根 agent（env 缺省）与 `0` 都不做任何事。 */
 	const armDestroyCountdown = async (ctx: ExtensionContext): Promise<void> => {
-		if (destroyTime <= 0) return;
+		if (extensionClosed || destroyTime <= 0) return;
 		stopDestroyCountdown();
 		const generation = destroyGeneration;
 		destroyQuietSince = (await isQuiet(ctx)) ? now() : undefined;
-		// await 期间又 settle / 来了新输入：这一代已经作废。
-		if (generation !== destroyGeneration) return;
+		// await 期间又 settle / 来了新输入 / 实例已关闭：这一代已经作废。
+		if (extensionClosed || generation !== destroyGeneration) return;
 		destroyTimer = schedule(() => void checkDestroy(generation, ctx), DESTROY_TICK_S * 1000);
 	};
 

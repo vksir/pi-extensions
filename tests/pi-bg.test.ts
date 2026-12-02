@@ -1100,3 +1100,36 @@ test("/bg show 卡片：折叠只画尾部，展开显示全部", async () => {
 	assert.match(expanded, /^\s*1$/m);
 	assert.match(expanded, /^\s*120$/m);
 });
+
+test("session shutdown 后，迟到的 bg 完成不再向活动总线发布", async () => {
+	const { tools, handlers, sent, pi } = setup();
+	let resolve!: (value: unknown) => void;
+	const ctx = {
+		executeTool: () =>
+			new Promise((done) => {
+				resolve = done;
+			}),
+	};
+
+	const started = await tools.get("bash_bg")!.execute("call-1", { command: "sleep 60" }, undefined, undefined, ctx);
+	const id = started.details.jobs[0].id;
+
+	await handlers.get("session_shutdown")!({ type: "session_shutdown" }, { cwd: process.cwd() });
+
+	let emissions = 0;
+	const originalEmit = pi.events.emit;
+	pi.events.emit = (channel: string, data: unknown) => {
+		emissions += 1;
+		originalEmit(channel, data);
+	};
+
+	resolve({
+		result: { content: [{ type: "text", text: "done" }] },
+		isError: false,
+	});
+	await new Promise((resolve) => setTimeout(resolve, 20));
+
+	assert.equal(emissions, 0);
+	assert.equal(sent.length, 0);
+	assert.ok(id);
+});
