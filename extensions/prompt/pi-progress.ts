@@ -14,7 +14,7 @@ export const piProgressPrompt = {
 	declarations: {
 		progress: {
 			// 常驻·工具声明。只说做什么；调用时机交给守则，索引行管「有这个工具」。
-			description: "State your immediate goal.",
+			description: "Share your current goal.",
 			parameters: {
 				// 常驻·工具声明。
 				text: "One short sentence. Say what you are doing now, not what you already did.",
@@ -27,12 +27,12 @@ export const piProgressPrompt = {
 	system: {
 		snippets: {
 			// 常驻·系统提示词。索引行只回答「有这个工具」。
-			progress: "Report progress to the user",
+			progress: "Share your current goal",
 		},
 		guidelines: {
 			// 常驻·系统提示词。何时调用、何时不调用；工具名必须出现（守则平铺进 rules 段，没有前缀）。
 			progress:
-				"ALWAYS use progress to state your current sub-goal before starting a new group of actions, switching strategy, or hitting a blocker during multi-step tasks.",
+				"Use progress to share your current goal and status whenever starting a new phase, changing strategy, or encountering a blocker during multi-step tasks.",
 		},
 	},
 
