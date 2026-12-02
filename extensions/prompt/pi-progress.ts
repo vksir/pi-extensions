@@ -14,7 +14,7 @@ export const piProgressPrompt = {
 	declarations: {
 		progress: {
 			// 常驻·工具声明。只说做什么；调用时机交给守则，索引行管「有这个工具」。
-			description: "Share your current goal.",
+			description: "Report your current progress.",
 			parameters: {
 				// 常驻·工具声明。
 				text: "One short sentence. Say what you are doing now, not what you already did.",
@@ -27,7 +27,7 @@ export const piProgressPrompt = {
 	system: {
 		snippets: {
 			// 常驻·系统提示词。索引行只回答「有这个工具」。
-			progress: "Share your current goal",
+			progress: "Report your current progress",
 		},
 		guidelines: {
 			// 常驻·系统提示词。何时调用、何时不调用；工具名必须出现（守则平铺进 rules 段，没有前缀）。
