@@ -23,14 +23,14 @@ export const piBgPrompt = {
 			description:
 				"Run a codemode script in the background. Returns immediately; the script's result arrives as a message when it finishes.",
 		},
-		bgJob: {
+		bgOps: {
 			// 常驻·工具声明。只讲工具是什么；动作语义在 action 的枚举描述里。
 			description:
-				"List, show, or stop background jobs started by bash_bg and codemode_bg, or promoted from bash and codemode.",
+				"List, show, or kill background jobs started by bash_bg and codemode_bg, or promoted from bash and codemode.",
 			parameters: {
 				// 常驻·工具声明。
 				action:
-					"list: all jobs. show: one job's command or script, status, and output. kill: stop a running job.",
+					"list: all jobs. show: one job's command or script, status, and output. kill: end a running job.",
 				// 常驻·工具声明。
 				id: "Background job id. Required for show and kill.",
 			},
@@ -44,13 +44,13 @@ export const piBgPrompt = {
 		snippets: {
 			bashBg: "Run a bash command in the background",
 			codemodeBg: "Run a codemode script in the background",
-			bgJob: "List, show, or stop background jobs",
+			bgOps: "List, show, or kill background jobs",
 		},
 		/**
 		 * 常驻·系统提示词：Guidelines 段的规则。
-		 * 全部挂在 `bg_job` 上：pi 把守则平铺进 rules 段，本来就不分工具；而「后台任务」在文案里
-		 * 只有一个名字 `bg_job`（启动返回、晋升返回、列表都这么写），所以转后台的调用也落在同一条
-		 * 规则里，不需要按后端各写一遍。`bg_job` 只在一个后端可用时注册，名字随之收窄。
+		 * 全部挂在 `bg_ops` 上：pi 把守则平铺进 rules 段，本来就不分工具；而「后台任务」在文案里
+		 * 只有一个名字 `bg_ops`（启动返回、晋升返回、列表都这么写），所以转后台的调用也落在同一条
+		 * 规则里，不需要按后端各写一遍。`bg_ops` 只在一个后端可用时注册，名字随之收窄。
 		 */
 		guidelines: {
 			/**
@@ -63,9 +63,9 @@ export const piBgPrompt = {
 				const nouns = bash && codemode ? "commands or scripts" : bash ? "commands" : "scripts";
 				return `Use ${tools} for ${nouns} that may take over ${threshold}.`;
 			},
-			// 常驻·系统提示词：禁止对 bg_job 干等（含晋升出来的任务）；输出自动回传，没别的活就结束回合。
-			bgJobWait:
-				"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
+			// 常驻·系统提示词：禁止对 bg_ops 干等（含晋升出来的任务）；输出自动回传，没别的活就结束回合。
+			bgOpsWait:
+				"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 		},
 	},
 
@@ -73,15 +73,15 @@ export const piBgPrompt = {
 
 	results: {
 		/** 每次调用。`bash_bg` / `codemode_bg` 启动成功。 */
-		started: (id: string) => `bg_job ${id} started in background.`,
+		started: (id: string) => `bg_ops ${id} started in background.`,
 
 		/** 每次调用。前台 bash 到点转后台；末句补回传事实（晋升路径没有描述可挂，守则在远处接不上）。 */
 		promotedBash: (id: string, ran: string, activity: string) =>
-			`bash promoted to bg_job ${id} after ${ran}. Still running, ${activity}. Its output arrives as a message when it finishes.`,
+			`bash promoted to bg_ops ${id} after ${ran}. Still running, ${activity}. Its output arrives as a message when it finishes.`,
 
 		/** 每次调用。前台 codemode 到点转后台；末句补回传事实，与 promotedBash 对称。 */
 		promotedCodemode: (id: string, ran: string, activity: string) =>
-			`codemode promoted to bg_job ${id} after ${ran}. Still running, ${activity}. Its output arrives as a message when it finishes.`,
+			`codemode promoted to bg_ops ${id} after ${ran}. Still running, ${activity}. Its output arrives as a message when it finishes.`,
 
 		/** 每次调用。晋升时的活动信号：距最后一次输出多久。 */
 		activityLastOutput: (ago: string) => `last output ${ago} ago`,
@@ -96,27 +96,27 @@ export const piBgPrompt = {
 		},
 
 		/** 每次调用。`kill` 成功。 */
-		killed: (id: string) => `bg_job ${id} killed.`,
+		killed: (id: string) => `bg_ops ${id} killed.`,
 
 		/** 每次调用。`kill` 的目标已经结束；只有拿到退出码时才能报出耗时。 */
 		alreadyFinished: (id: string, exitCode?: number, took?: string) =>
 			exitCode === undefined || took === undefined
-				? `bg_job ${id} already finished.`
-				: `bg_job ${id} already finished with exit ${exitCode} in ${took}.`,
+				? `bg_ops ${id} already finished.`
+				: `bg_ops ${id} already finished with exit ${exitCode} in ${took}.`,
 
 		/** 每次调用。`list` 的表头。 */
 		listSummary: (running: number, finished: number) =>
-			`bg_job list: ${running} running, ${finished} finished.`,
+			`bg_ops list: ${running} running, ${finished} finished.`,
 
 		/** 每次调用。`list` 没有任务。 */
-		listEmpty: () => "bg_job list: no jobs.",
+		listEmpty: () => "bg_ops list: no jobs.",
 
 		/** 每次调用。`list` / `/bg` 共用的一行；表格型文本，允许 `·` 与 `—`。参数 origin 是来源标签，不是 kind。 */
 		listRow: (ref: string, origin: string, status: string, label: string) =>
 			`${ref} — ${origin} · ${status} · ${label}`,
 
 		/** 每次调用。`show` 的头行：不带标签，输入行紧随其后。 */
-		showHead: (id: string, origin: string, status: string) => `bg_job ${id} — ${origin} · ${status}`,
+		showHead: (id: string, origin: string, status: string) => `bg_ops ${id} — ${origin} · ${status}`,
 
 		/** 每次调用。`show` 的输入字段：bash 用 `command:`，codemode 用 `script:`。 */
 		showInput: (field: "command" | "script", value: string) => `${field}: ${value}`,
@@ -148,6 +148,6 @@ export const piBgPrompt = {
 	messages: {
 		/** 每次投递。完成消息的头行；表格型文本，允许 `·` 与 `—`。 */
 		deliveryHead: (id: string, origin: string, label: string, status: string) =>
-			`[bg_job ${id}] ${origin} · ${label} — ${status}`,
+			`[bg_ops ${id}] ${origin} · ${label} — ${status}`,
 	},
 } as const;

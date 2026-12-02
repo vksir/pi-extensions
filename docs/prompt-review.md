@@ -12,7 +12,7 @@
 
 ### 1. 按工具分组
 
-一个工具一张表，先讲完 `agent` 再讲 `agent_job`。不同工具的条目不要混进同一张表。
+一个工具一张表，先讲完 `agent` 再讲 `agent_ops`。不同工具的条目不要混进同一张表。
 
 不属于任何工具的内容（扩展主动投递的消息、协议首行）单独放最后一节，标题写明「不属于工具」。
 
@@ -23,10 +23,10 @@
 
 第一列写**人话的项目名**，不写代码键名。例如：
 
-- 写「工具描述」，不写 `declarations.agentJob.description`
+- 写「工具描述」，不写 `declarations.agentOps.description`
 - 写「字段 action」，不写 `parameters.action`
 - 写「返回·启动成功」，不写 `results.startedAgent`
-- 写「守则」，不写 `system.guidelines.agentJob`
+- 写「守则」，不写 `system.guidelines.agentOps`
 
 代码键名可以在表外单独补一句，但不进表格。
 
@@ -131,7 +131,7 @@ It runs a separate pi session~~ and sends its final answer back as a message.~~
 
 | 项 | 前 | 后 |
 |---|---:|---:|
-| `agentJob` 描述 + 字段 | 472 | 409 |
+| `agentOps` 描述 + 字段 | 472 | 409 |
 
 涨了要说明为什么值得。
 
@@ -149,7 +149,7 @@ It runs a separate pi session~~ and sends its final answer back as a message.~~
 | 索引行 | Start a sub-agent that reports back by message | — |
 | 返回·启动成功 | Started agent 7f3a as 'reviewer'. ~~Its final answer will arrive as a message.~~ | Started agent 7f3a as 'reviewer'. |
 
-# 二、agent_job 工具
+# 二、agent_ops 工具
 
 | 项目 | 现在 | 改成 |
 |---|---|---|

@@ -11,7 +11,7 @@
  *   line04
  *   … 6 more lines · ctrl+o
  *
- * 展开：左键点卡片或 ctrl+o 都行，和工具块（`agent_job send`）一致 —— 点击只翻本张卡片，
+ * 展开：左键点卡片或 ctrl+o 都行，和工具块（`agent_ops send`）一致 —— 点击只翻本张卡片，
  * ctrl+o 走全局开关、覆盖所有卡片。鼠标事件只在全屏（alt-screen）模式有。
  * 展开后显示全文。统一风格：紫底白字 —— `agent_message` 加粗 + `toolTitle`（默认白）；
  * `← name (id)` 与正文都是灰色（`muted`，不加粗），`· type` 用 `dim`。

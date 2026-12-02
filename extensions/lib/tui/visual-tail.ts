@@ -2,7 +2,7 @@
  * 尾部预览组件 —— 「保留末尾、折叠前面」的视觉行截断，与内置 bash 工具卡片同一套机制。
  *
  * 展示位置：任何需要像 bash 工具结果那样折叠长输出的 TUI 区域
- * （`pi-bg` 完成消息卡片、`bg_job show` 的工具结果、`/bg show` 的 entry）。
+ * （`pi-bg` 完成消息卡片、`bg_ops show` 的工具结果、`/bg show` 的 entry）。
  * 效果（width 80、maxLines 5、正文 200 行）：
  *
  *   ... (195 earlier lines, ctrl+o to expand)

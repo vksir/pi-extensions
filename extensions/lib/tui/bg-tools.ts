@@ -1,14 +1,14 @@
 /**
- * pi-bg 的工具行 —— transcript 里的 tool call 区域（`bash_bg` / `codemode_bg` / `bg_job`）。
+ * pi-bg 的工具行 —— transcript 里的 tool call 区域（`bash_bg` / `codemode_bg` / `bg_ops`）。
  *
- * 展示位置：工具调用那一块的头（调用行）与结果行；`bg_job` 的三条分支各有一套。
+ * 展示位置：工具调用那一块的头（调用行）与结果行；`bg_ops` 的三条分支各有一套。
  * 效果（折叠）：
  *
  *   bash_bg seq 1 120
- *   bg_job fdbe6e2a started in background
+ *   bg_ops fdbe6e2a started in background
  *
- *   bg_job show fdbe6e2a
- *   bg_job fdbe6e2a — bash_bg · done · exit 0 · 0.0s
+ *   bg_ops show fdbe6e2a
+ *   bg_ops fdbe6e2a — bash_bg · done · exit 0 · 0.0s
  *   command: seq 1 120
  *
  *   ... (1 earlier line, ctrl+o to expand)
@@ -16,8 +16,8 @@
  *   119
  *   120
  *
- * 展开（ctrl+o）后 `bg_job show` 显示完整输出，与内置 bash 工具的结果卡片同一套折叠机制
- * （尾部 5 个视觉行 + 尾部提示）。`bg_job list` 折叠时只画前 5 条任务。
+ * 展开（ctrl+o）后 `bg_ops show` 显示完整输出，与内置 bash 工具的结果卡片同一套折叠机制
+ * （尾部 5 个视觉行 + 尾部提示）。`bg_ops list` 折叠时只画前 5 条任务。
  *
  * 颜色：工具名 `toolTitle` 加粗；参数、正文 `muted`；折叠提示与列表行 `dim`；
  * 完成状态用 `accent`；错误用 `error`。命令/脚本预览折叠时最多 3 行、每行 100 字符。
@@ -45,7 +45,7 @@ const COLLAPSED_VISUAL_LINES = 5;
 const ARG_PREVIEW_LINES = 3;
 const ARG_PREVIEW_CHARS = 100;
 
-/** `bg_job` 工具结果的快照：列表与 show 共用；show 额外带全文路径与截断信息。 */
+/** `bg_ops` 工具结果的快照：列表与 show 共用；show 额外带全文路径与截断信息。 */
 export interface BgJobSnapshot {
 	id: string;
 	kind: BgJob["kind"];
@@ -76,7 +76,7 @@ export function backgroundResultRenderer(
 	const text = first?.type === "text" ? first.text : "";
 	return new Text(
 		job
-			? `${theme.fg("accent", `bg_job ${job.id}`)} ${theme.fg("muted", "started in background")}`
+			? `${theme.fg("accent", `bg_ops ${job.id}`)} ${theme.fg("muted", "started in background")}`
 			: theme.fg("muted", text),
 		0,
 		0,
@@ -100,15 +100,15 @@ export function backgroundCallRenderer(
 	};
 }
 
-/** `bg_job` 的调用行：`bg_job <action> [id]`。 */
-export const bgJobCallRenderer: NonNullable<ToolRenderers["renderCall"]> = (raw, theme) => {
+/** `bg_ops` 的调用行：`bg_ops <action> [id]`。 */
+export const bgOpsCallRenderer: NonNullable<ToolRenderers["renderCall"]> = (raw, theme) => {
 	const args = (raw ?? {}) as { action?: string; id?: string };
-	const head = `${theme.fg("toolTitle", theme.bold("bg_job"))} ${theme.fg("muted", args.action ?? "")}`;
+	const head = `${theme.fg("toolTitle", theme.bold("bg_ops"))} ${theme.fg("muted", args.action ?? "")}`;
 	return new Text(args.id ? `${head} ${theme.fg("muted", args.id)}` : head, 0, 0);
 };
 
-/** `bg_job` 的结果行：list / show / kill 三条分支。 */
-export const bgJobResultRenderer: NonNullable<ToolRenderers["renderResult"]> = (result, options, theme, context) => {
+/** `bg_ops` 的结果行：list / show / kill 三条分支。 */
+export const bgOpsResultRenderer: NonNullable<ToolRenderers["renderResult"]> = (result, options, theme, context) => {
 	const details = result.details as BgToolDetails | undefined;
 	if (details?.error) return new Text(theme.fg("error", `${ERROR_PREFIX}${details.error}`), 0, 0);
 	const first = result.content[0];
@@ -119,7 +119,7 @@ export const bgJobResultRenderer: NonNullable<ToolRenderers["renderResult"]> = (
 		const head = theme.fg("muted", `${details.jobs!.length} background job(s):`);
 		const rows = shown.map(
 			(job) =>
-				`${theme.fg("accent", `bg_job ${job.id}`)} ${theme.fg("muted", originLabel(job))} ${theme.fg("dim", job.text)} ${theme.fg("muted", truncate(job.label, 40))}`,
+				`${theme.fg("accent", `bg_ops ${job.id}`)} ${theme.fg("muted", originLabel(job))} ${theme.fg("dim", job.text)} ${theme.fg("muted", truncate(job.label, 40))}`,
 		);
 		const more =
 			details.jobs!.length > shown.length
@@ -133,7 +133,7 @@ export const bgJobResultRenderer: NonNullable<ToolRenderers["renderResult"]> = (
 };
 
 /**
- * `bg_job show` 的结果：头块（id / 命令 / 全文路径）原样保留，正文与 bash 工具卡片一样只留尾部。
+ * `bg_ops show` 的结果：头块（id / 命令 / 全文路径）原样保留，正文与 bash 工具卡片一样只留尾部。
  * 头块由扩展按 `splitDelivery` 的空行切口拼好，这里不重新解析字段。
  */
 function renderShow(
@@ -200,7 +200,7 @@ export function promotingRenderResult(
  * 分不出是刚起还是被接走的。不写耗时：上一行的渲染已经带了时间，再标一遍是废话。
  */
 function promotedMarker(theme: Theme, id: string): string {
-	return `${theme.fg("muted", "→ ")}${theme.fg("accent", `bg_job ${id}`)}${theme.fg("muted", " promoted")}`;
+	return `${theme.fg("muted", "→ ")}${theme.fg("accent", `bg_ops ${id}`)}${theme.fg("muted", " promoted")}`;
 }
 
 /**

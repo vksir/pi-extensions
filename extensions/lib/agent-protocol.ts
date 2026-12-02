@@ -10,7 +10,7 @@
  *       正文
  *     </content>
  *     <note>
- *       Your output is not returned automatically. Use agent_job send with type="reply" to reply.
+ *       Your output is not returned automatically. Use agent_ops send with type="reply" to reply.
  *     </note>
  *   </agent_message>
  *

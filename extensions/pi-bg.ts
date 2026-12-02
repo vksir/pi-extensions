@@ -4,13 +4,13 @@
  * 三个工具 + 一个人工入口，全部与内置工具的启用状态联动：
  *   bash_bg {command, timeout?}                    bash 的后台版本
  *   codemode_bg {code}                             codemode 的后台版本
- *   bg_job {action: list | show | kill, id?}           查看 / 终止
+ *   bg_ops {action: list | show | kill, id?}           查看 / 终止
  *   /bg [all | show <id> | kill <id>]               人工入口，0 常驻
  *
- * 任务 id 在一切文本里都写成 `bg_job <id>`（`jobRef`）：裸 8 位十六进制 id 与子 Agent 的
+ * 任务 id 在一切文本里都写成 `bg_ops <id>`（`jobRef`）：裸 8 位十六进制 id 与子 Agent 的
  * id 同形，模型会误调 `get_subagent_result`。模型可见文案统一在 `extensions/prompt/pi-bg.ts`；
- * 两条跨调用的守则都挂在 `bg_job` 上——守则平铺进 rules 段本来就不分工具，而所有后台任务
- * （含转后台的）在文案里都叫 `bg_job`，挂一处就盖全。
+ * 两条跨调用的守则都挂在 `bg_ops` 上——守则平铺进 rules 段本来就不分工具，而所有后台任务
+ * （含转后台的）在文案里都叫 `bg_ops`，挂一处就盖全。
  *
  * 两个后台工具都是**薄壳**，执行一律委托内置实现（ADR-0006）：
  *   - bash_bg 走 `ctx.executeTool("bash", ...)`；
@@ -33,9 +33,9 @@
  * 完成回传走 `pi.sendMessage(..., { deliverAs: "steer", triggerTurn: true })`，
  * 与 Agent 后台模式同一通道：当前 turn 的工具跑完、下次 LLM 调用前投递；agent 空闲时立刻起一轮。
  * 绝不把工具入参的 signal 传给后台任务——父轮 Esc 会连坐。结果只有一条出口：
- * 结束后作为 `pi-bg` 消息回传；`bg_job` 不再兼任「等」。
+ * 结束后作为 `pi-bg` 消息回传；`bg_ops` 不再兼任「等」。
  *
- * TUI 回显与内置 bash 工具的结果卡片同一套折叠：完成消息、`bg_job show`、`/bg show` 折叠时
+ * TUI 回显与内置 bash 工具的结果卡片同一套折叠：完成消息、`bg_ops show`、`/bg show` 折叠时
  * 只画最后 5 个视觉行（`lib/tui/visual-tail.ts`），被截断时把正文脚注换成一行
  * `[Full output: … Truncated: showing X of Y lines]`。模型看到的正文不变，仍由内置工具截断。
  *
@@ -89,8 +89,8 @@ import { BG_MESSAGE, bgMessageRenderer, type BgMessageDetails } from "./lib/tui/
 import {
 	backgroundCallRenderer,
 	backgroundResultRenderer,
-	bgJobCallRenderer,
-	bgJobResultRenderer,
+	bgOpsCallRenderer,
+	bgOpsResultRenderer,
 	promotingRenderResult,
 	type BgJobSnapshot,
 	type BgToolDetails,
@@ -118,7 +118,7 @@ interface JobOutcome {
 
 type ToolOutcome = Awaited<ReturnType<ExtensionToolContext["executeTool"]>>;
 
-/** 在跑任务额外握着中止句柄；`bg_job kill` 与 `session_shutdown` 都走它。 */
+/** 在跑任务额外握着中止句柄；`bg_ops kill` 与 `session_shutdown` 都走它。 */
 interface LiveJob extends BgJob {
 	controller: AbortController;
 }
@@ -287,7 +287,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				job.output = errorMessage(error);
 			} finally {
 				job.durationMs = Date.now() - job.startedAt;
-				// 被 kill 的任务不回传：动手的人已经拿到 bg_job kill 的结果
+				// 被 kill 的任务不回传：动手的人已经拿到 bg_ops kill 的结果
 				if (job.status === "done" || job.status === "failed") deliver(job);
 			}
 		})();
@@ -459,7 +459,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				name: "bash_bg",
 				label: "Bash (background)",
 				description: piBgPrompt.declarations.bashBg.description,
-				// 守则不挂在这里：守则不分工具，统一挂在 bg_job 上（见下方 bg_job 注册）。
+				// 守则不挂在这里：守则不分工具，统一挂在 bg_ops 上（见下方 bg_ops 注册）。
 				promptSnippet: piBgPrompt.system.snippets.bashBg,
 				// 直接复用内置工具的 schema：pi 给 bash 加参数时这里自动跟上
 				parameters: bash.parameters,
@@ -486,7 +486,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				name: "codemode_bg",
 				label: "Codemode (background)",
 				description: piBgPrompt.declarations.codemodeBg.description,
-				// 守则同样统一挂在 bg_job 上。
+				// 守则同样统一挂在 bg_ops 上。
 				promptSnippet: piBgPrompt.system.snippets.codemodeBg,
 				parameters: codemodeBackend.parameters,
 				prepareLoadout: hideWhenUnavailable("codemode", "codemode_bg"),
@@ -511,27 +511,27 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		if (!bash && !codemodeBackend) return;
 
 		pi.registerTool({
-			name: "bg_job",
+			name: "bg_ops",
 			label: "Background jobs",
-			description: piBgPrompt.declarations.bgJob.description,
-			promptSnippet: piBgPrompt.system.snippets.bgJob,
+			description: piBgPrompt.declarations.bgOps.description,
+			promptSnippet: piBgPrompt.system.snippets.bgOps,
 			// 两条守则集中在这里：一条管「长活先转后台」（按可用后端点名），
-			// 一条管「转后台后不许原地等」（bash_bg / codemode_bg / 晋升在文案里统称 bg_job）。
+			// 一条管「转后台后不许原地等」（bash_bg / codemode_bg / 晋升在文案里统称 bg_ops）。
 			promptGuidelines: [
 				piBgPrompt.system.guidelines.backgroundTools(
 					bash !== undefined,
 					codemodeBackend !== undefined,
 					guidelineThreshold,
 				),
-				piBgPrompt.system.guidelines.bgJobWait,
+				piBgPrompt.system.guidelines.bgOpsWait,
 			],
 			parameters: Type.Object({
 				action: StringEnum(["list", "show", "kill"] as const, {
-					description: piBgPrompt.declarations.bgJob.parameters.action,
+					description: piBgPrompt.declarations.bgOps.parameters.action,
 				}),
-				id: Type.Optional(Type.String({ description: piBgPrompt.declarations.bgJob.parameters.id })),
+				id: Type.Optional(Type.String({ description: piBgPrompt.declarations.bgOps.parameters.id })),
 			}),
-			prepareLoadout: hideWhenUnavailable(["bash", "codemode"], "bg_job", "any"),
+			prepareLoadout: hideWhenUnavailable(["bash", "codemode"], "bg_ops", "any"),
 
 			async execute(_toolCallId, params, _signal) {
 				if (params.action === "show") {
@@ -576,9 +576,9 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 				};
 			},
 
-				renderCall: bgJobCallRenderer,
+				renderCall: bgOpsCallRenderer,
 
-				renderResult: bgJobResultRenderer,
+				renderResult: bgOpsResultRenderer,
 		});
 	}
 
@@ -650,7 +650,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		return nestedCalls.has(toolCallId) || NESTED_ID.test(toolCallId);
 	}
 
-	/** `bg_job show` / `/bg show` 的两段：头行块（id、输入、全文路径、在跑提示）与输出正文。 */
+	/** `bg_ops show` / `/bg show` 的两段：头行块（id、输入、全文路径、在跑提示）与输出正文。 */
 	function showParts(job: LiveJob): { head: string[]; body: string } {
 		const field = job.kind === "bash" ? "command" : "script";
 		const head = [piBgPrompt.results.showHead(job.id, originLabel(job), statusText(job))];
@@ -670,7 +670,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		return { head, body };
 	}
 
-	/** `bg_job show` 的模型可见正文：头行块、空行、输出。 */
+	/** `bg_ops show` 的模型可见正文：头行块、空行、输出。 */
 	function showText(job: LiveJob): string {
 		const { head, body } = showParts(job);
 		return [...head, "", body].join("\n");
@@ -745,7 +745,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					const picked = running[labels.indexOf(chosen)];
 					if (!picked) return;
 					kill(picked, "killed");
-					notice([{ text: `✓ bg_job ${picked.id} killed.`, tone: "success" }]);
+					notice([{ text: `✓ bg_ops ${picked.id} killed.`, tone: "success" }]);
 					return;
 				}
 
@@ -755,11 +755,11 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					return;
 				}
 				if (job.status !== "running") {
-					notice([{ text: `bg_job ${job.id} already finished (${statusText(job)}).`, tone: "warning" }]);
+					notice([{ text: `bg_ops ${job.id} already finished (${statusText(job)}).`, tone: "warning" }]);
 					return;
 				}
 				kill(job, "killed");
-				notice([{ text: `✓ bg_job ${job.id} killed.`, tone: "success" }]);
+				notice([{ text: `✓ bg_ops ${job.id} killed.`, tone: "success" }]);
 				return;
 			}
 

@@ -7,7 +7,7 @@
  * 去重口径：
  * - 动作的语义在工具描述里，`action` 只列可选值。
  * - 回信到达方式只在守则里说一次：完成时自动作为消息回来。`<note>` 只负责提醒接收方显式 reply。
- * - 「不等待、不睡、不轮询」只在守则里，守则挂 `agent_job`（最深一层没有 `agent` 工具）。
+ * - 「不等待、不睡、不轮询」只在守则里，守则挂 `agent_ops`（最深一层没有 `agent` 工具）。
  * - 可见范围不进文案：模型看不到的 agent，本来就不会出现在它的参数里。
  */
 
@@ -32,14 +32,14 @@ export const piHerdrAgentPrompt = {
 					"Seconds of idleness before the agent process is destroyed. Default 180. 0 never destroys it.",
 			},
 		},
-		agentJob: {
+		agentOps: {
 			// 常驻·工具声明。三个动作的语义都写在这里。
 			description:
 				"The list action returns the running agents. " +
 				"The send action sends a message to an agent. " +
-				"The stop action ends one of your own descendants.",
+				"The kill action ends one of your own descendants.",
 			parameters: {
-				action: "One of: list, send, stop.",
+				action: "One of: list, send, kill.",
 				id: "Agent id. Required for every action except list.",
 				message: "Message for send.",
 				type: "Message kind: task for a new request, reply for an answer. Defaults to task.",
@@ -51,7 +51,7 @@ export const piHerdrAgentPrompt = {
 
 	protocol: {
 		/** task 消息里的 `<note>`：告诉接收方输出不会自动回传。 */
-		note: 'Your output is not returned automatically. Use agent_job send with type="reply" to reply.',
+		note: 'Your output is not returned automatically. Use agent_ops send with type="reply" to reply.',
 	},
 
 	// ─── 每次投递·扩展自己发的通知（模型可见） ───
@@ -73,14 +73,14 @@ export const piHerdrAgentPrompt = {
 		snippets: {
 			agent: "Start a sub-agent that reports back by message",
 			// 动作名与 action 的枚举值逐字一致，避免模型在两套词之间做映射。
-			agentJob: "List, message, or stop sub-agents",
+			agentOps: "List, message, or kill sub-agents",
 		},
 		/**
-		 * 常驻·系统提示词：Guidelines 段的规则。挂在 `agent_job` 上——它全深度都有，
+		 * 常驻·系统提示词：Guidelines 段的规则。挂在 `agent_ops` 上——它全深度都有，
 		 * 而 `agent` 在树深上限那一层不会注册。
 		 */
 		guidelines: {
-			agentJob:
+			agentOps:
 				"Never sleep, poll, or wait for an agent you started or messaged. " +
 				"Its reply arrives automatically as a message when it finishes.",
 		},
@@ -95,14 +95,14 @@ export const piHerdrAgentPrompt = {
 		/** 每次调用。`agent` resume 成功。 */
 		resumedAgent: (id: string, name: string) => `Resumed agent ${id} as '${name}'.`,
 
-		/** 每次调用。`agent_job list` 没有 agent。 */
+		/** 每次调用。`agent_ops list` 没有 agent。 */
 		listEmpty: () => "No agents are running.",
 
-		/** 每次调用。`agent_job send` 投递成功。 */
+		/** 每次调用。`agent_ops send` 投递成功。 */
 		sent: (id: string, name: string) => `Sent to ${id} (${name}).`,
 
-		/** 每次调用。`agent_job stop` 成功。 */
-		stopped: (id: string) => `Stopped agent ${id}.`,
+		/** 每次调用。`agent_ops kill` 成功。 */
+		killed: (id: string) => `Killed agent ${id}.`,
 
 		errors: {
 			/** 每次调用。 */
@@ -112,7 +112,7 @@ export const piHerdrAgentPrompt = {
 			/** 每次调用。 */
 			notRunning: (id: string) => `agent '${id}' is not running.`,
 			/** 每次调用。 */
-			notDescendant: (id: string) => `agent '${id}' is not your descendant; only your own subtree can be stopped.`,
+			notDescendant: (id: string) => `agent '${id}' is not your descendant; only your own subtree can be killed.`,
 			/** 每次调用。 */
 			cannotActOnSelf: (action: string) => `an agent cannot ${action} itself.`,
 			/** 每次调用。 */
@@ -120,7 +120,7 @@ export const piHerdrAgentPrompt = {
 			/** 每次调用。 */
 			invalidName: (name: string, reason: string) => `invalid name '${name}': ${reason}`,
 			/** 每次调用。 */
-			stillRunning: (id: string) => `agent '${id}' is still running; use agent_job send.`,
+			stillRunning: (id: string) => `agent '${id}' is still running; use agent_ops send.`,
 			/** 每次调用。 */
 			noSession: (id: string) => `no session for agent '${id}'.`,
 			/** 每次调用。 */

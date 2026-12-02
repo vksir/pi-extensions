@@ -33,11 +33,11 @@ export function budgetText(seconds: number): string {
 }
 
 /**
- * 任务在文本里的正式称呼：**永远**带 `bg_job` 前缀。
+ * 任务在文本里的正式称呼：**永远**带 `bg_ops` 前缀。
  * 裸 8 位十六进制 id 与子 Agent 的 id 同形，模型会误调 `get_subagent_result`。
  */
 export function jobRef(job: BgJob): string {
-	return `bg_job ${job.id}`;
+	return `bg_ops ${job.id}`;
 }
 
 /** 状态行拆出的原始片段：状态词、退出码（若有）、耗时（若有）。 */
@@ -92,19 +92,19 @@ export function splitDelivery(content: string): { head: string; body: string } {
 	return { head: content.slice(0, index), body: content.slice(index + 2) };
 }
 
-/** 表格型的一行：`bg_job <id> — bash_bg · running · 3.2s · npm test`。来源用来源标签，不用 kind。 */
+/** 表格型的一行：`bg_ops <id> — bash_bg · running · 3.2s · npm test`。来源用来源标签，不用 kind。 */
 export function listRow(job: BgJob): string {
 	return piBgPrompt.results.listRow(jobRef(job), originLabel(job), statusText(job), job.label);
 }
 
-/** `bg_job list` 与 `/bg` 共用的行序：在跑在前（启动序），已完成在后（新到旧）。 */
+/** `bg_ops list` 与 `/bg` 共用的行序：在跑在前（启动序），已完成在后（新到旧）。 */
 export function orderedJobs(jobs: readonly BgJob[]): BgJob[] {
 	const running = jobs.filter((job) => job.status === "running");
 	const finished = jobs.filter((job) => job.status !== "running").reverse();
 	return [...running, ...finished];
 }
 
-/** 模型可见的 `bg_job list` 正文。 */
+/** 模型可见的 `bg_ops list` 正文。 */
 export function listText(jobs: readonly BgJob[]): string {
 	if (jobs.length === 0) return piBgPrompt.results.listEmpty();
 	const running = jobs.filter((job) => job.status === "running").length;
@@ -116,7 +116,7 @@ export function listText(jobs: readonly BgJob[]): string {
 
 /**
  * `/bg` 卡片里的任务：完整命令 / 脚本取工具入参原文，缺入参时退回单行 label。
- * 列表行序与 `bg_job list` 一致。
+ * 列表行序与 `bg_ops list` 一致。
  */
 export function bgInfoJobs(jobs: readonly BgJob[]): BgInfoJob[] {
 	return orderedJobs(jobs).map((job) => ({

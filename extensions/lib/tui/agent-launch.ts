@@ -21,7 +21,7 @@
 
 import type { AgentToolResult, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { previewArg } from "./agent-job.ts";
+import { previewArg } from "./agent-ops.ts";
 import { agentLabel } from "./names.ts";
 
 export interface AgentLaunchArgs {
@@ -31,7 +31,7 @@ export interface AgentLaunchArgs {
 }
 
 export interface AgentLaunchDetails {
-	action?: "start" | "resume" | "list" | "stop" | "send";
+	action?: "start" | "resume" | "list" | "kill" | "send";
 	id?: string;
 	name?: string;
 }

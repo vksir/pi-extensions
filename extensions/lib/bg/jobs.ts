@@ -19,7 +19,7 @@ export interface BgJob {
 	origin: BgOrigin;
 	/** 单行摘要：命令或脚本首行，用于列表与回传头行 */
 	label: string;
-	/** 工具入参原样保留，供 `bg_job show` 显示命令/脚本 */
+	/** 工具入参原样保留，供 `bg_ops show` 显示命令/脚本 */
 	input?: Record<string, unknown>;
 	startedAt: number;
 	status: BgStatus;

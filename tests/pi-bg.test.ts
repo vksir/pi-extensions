@@ -130,17 +130,17 @@ test("状态行带上退出码与耗时", () => {
 });
 
 test("启动返回只有一行：id + started in background", () => {
-	assert.equal(startText(job()), "bg_job b3f1a2c4 started in background.");
+	assert.equal(startText(job()), "bg_ops b3f1a2c4 started in background.");
 });
 
 test("晋升返回先说 bash，再说转成哪个 job", () => {
 	assert.equal(
 		promoteText(job({ origin: "promote" }), "5m00s", "last output 1m42s ago"),
-		"bash promoted to bg_job b3f1a2c4 after 5m00s. Still running, last output 1m42s ago. Its output arrives as a message when it finishes.",
+		"bash promoted to bg_ops b3f1a2c4 after 5m00s. Still running, last output 1m42s ago. Its output arrives as a message when it finishes.",
 	);
 	assert.equal(
 		promoteText(job({ kind: "codemode", origin: "promote" }), "5m00s", "7 calls so far, current: bash (2m18s)"),
-		"codemode promoted to bg_job b3f1a2c4 after 5m00s. Still running, 7 calls so far, current: bash (2m18s). Its output arrives as a message when it finishes.",
+		"codemode promoted to bg_ops b3f1a2c4 after 5m00s. Still running, 7 calls so far, current: bash (2m18s). Its output arrives as a message when it finishes.",
 	);
 });
 
@@ -148,7 +148,7 @@ test("完成消息是头行 + 原样输出，空输出退回占位", () => {
 	const done = job({ status: "done", exitCode: 0, durationMs: 12_400, output: "line 1\nline 2" });
 	assert.equal(
 		deliveryContent(done),
-		"[bg_job b3f1a2c4] bash_bg · npm test — done · exit 0 · 12s\n\nline 1\nline 2",
+		"[bg_ops b3f1a2c4] bash_bg · npm test — done · exit 0 · 12s\n\nline 1\nline 2",
 	);
 	assert.match(deliveryContent(job({ status: "done", output: "   " })), /\(no output\)$/);
 });
@@ -159,7 +159,7 @@ test("splitDelivery 把头行与正文分开", () => {
 });
 
 test("列表：英文表头 + 在跑在前，已完成新到旧", () => {
-	assert.equal(listText([]), "bg_job list: no jobs.");
+	assert.equal(listText([]), "bg_ops list: no jobs.");
 
 	const jobs = [
 		job({ id: "old", status: "done", durationMs: 1_000 }),
@@ -167,11 +167,11 @@ test("列表：英文表头 + 在跑在前，已完成新到旧", () => {
 		job({ id: "new", status: "done", durationMs: 2_000 }),
 	];
 	const lines = listText(jobs).split("\n");
-	assert.equal(lines[0], "bg_job list: 1 running, 2 finished.");
+	assert.equal(lines[0], "bg_ops list: 1 running, 2 finished.");
 	assert.equal(lines[1], "");
-	assert.match(lines[2]!, /^bg_job run — bash_bg · running · /);
-	assert.match(lines[3]!, /^bg_job new — bash_bg · done/);
-	assert.match(lines[4]!, /^bg_job old — bash_bg · done/);
+	assert.match(lines[2]!, /^bg_ops run — bash_bg · running · /);
+	assert.match(lines[3]!, /^bg_ops new — bash_bg · done/);
+	assert.match(lines[4]!, /^bg_ops old — bash_bg · done/);
 });
 
 test("起过与升过的任务四处同用 originLabel：list、show、完成消息、/bg 卡片都分得开", () => {
@@ -181,15 +181,15 @@ test("起过与升过的任务四处同用 originLabel：list、show、完成消
 	];
 	const lines = listText(jobs).split("\n");
 	// 已完成新到旧：promoted 后结束，排在前
-	assert.match(lines[2]!, /^bg_job promoted — bash \(promoted\) · done/);
-	assert.match(lines[3]!, /^bg_job started — bash_bg · done/);
+	assert.match(lines[2]!, /^bg_ops promoted — bash \(promoted\) · done/);
+	assert.match(lines[3]!, /^bg_ops started — bash_bg · done/);
 	assert.deepEqual(
 		bgInfoJobs(jobs).map((row) => row.kind),
 		["bash (promoted)", "bash_bg"],
 	);
 	assert.match(
 		deliveryContent(job({ id: "promoted", origin: "promote", status: "done" })),
-		/^\[bg_job promoted\] bash \(promoted\) · npm test — done/,
+		/^\[bg_ops promoted\] bash \(promoted\) · npm test — done/,
 	);
 });
 
@@ -386,7 +386,7 @@ test("bash_bg 委托内置 bash，结束后以 steer + triggerTurn 回传", asyn
 
 	const result = await tools.get("bash_bg").execute("call-1", { command: "echo hello" }, undefined, undefined, ctx);
 	const id = result.details.jobs[0].id;
-	assert.match(result.content[0].text, new RegExp(`bg_job ${id} started in background`));
+	assert.match(result.content[0].text, new RegExp(`bg_ops ${id} started in background`));
 	assert.deepEqual(calls, [{ name: "bash", args: { command: "echo hello" } }]);
 
 	await until(() => sent.length === 1);
@@ -395,7 +395,7 @@ test("bash_bg 委托内置 bash，结束后以 steer + triggerTurn 回传", asyn
 	assert.equal(sent[0]!.message.customType, "pi-bg");
 	assert.equal(sent[0]!.message.display, true);
 	assert.ok(
-		sent[0]!.message.content.startsWith(`[bg_job ${id}] bash_bg · echo hello — done · exit 0 · `),
+		sent[0]!.message.content.startsWith(`[bg_ops ${id}] bash_bg · echo hello — done · exit 0 · `),
 		sent[0]!.message.content,
 	);
 	assert.match(sent[0]!.message.content, /hello\nCommand exited with code 0$/);
@@ -430,7 +430,7 @@ test("codemode_bg 调用接住的定义，而不是 executeTool", async () => {
 	const id = result.details.jobs[0].id;
 	await until(() => sent.length === 1);
 	assert.deepEqual(calls, [{ code: "return 42" }]);
-	assert.ok(sent[0]!.message.content.startsWith(`[bg_job ${id}] codemode_bg · return 42 — done · `), sent[0]!.message.content);
+	assert.ok(sent[0]!.message.content.startsWith(`[bg_ops ${id}] codemode_bg · return 42 — done · `), sent[0]!.message.content);
 	assert.match(sent[0]!.message.content, /Script completed\n42$/);
 });
 
@@ -444,7 +444,7 @@ test("未启用 bash 时不注册 bash_bg", () => {
 	const { tools } = setup({ active: ["codemode"] });
 	assert.equal(tools.has("bash_bg"), false);
 	assert.equal(tools.has("codemode_bg"), true);
-	assert.equal(tools.has("bg_job"), true);
+	assert.equal(tools.has("bg_ops"), true);
 });
 
 test("未启用 codemode 时不注册 codemode_bg", () => {
@@ -470,10 +470,10 @@ test("prepareLoadout：后端离开 declared 时隐藏自己", () => {
 	assert.deepEqual(hideBash({ declared: [{ name: "read" }] }), { hiddenDeclarations: ["bash_bg"] });
 
 	// bg 只要还有一个后端在就保留
-	const hideBg = tools.get("bg_job").prepareLoadout;
+	const hideBg = tools.get("bg_ops").prepareLoadout;
 	assert.equal(hideBg({ declared: [{ name: "bash" }] }), undefined);
 	assert.equal(hideBg({ declared: [{ name: "codemode" }] }), undefined);
-	assert.deepEqual(hideBg({ declared: [] }), { hiddenDeclarations: ["bg_job"] });
+	assert.deepEqual(hideBg({ declared: [] }), { hiddenDeclarations: ["bg_ops"] });
 });
 
 test("父轮 signal 不传给后台任务：已中止的入参不阻止任务完成", async () => {
@@ -495,7 +495,7 @@ test("父轮 signal 不传给后台任务：已中止的入参不阻止任务完
 	assert.equal(seenSignal.aborted, false);
 });
 
-test("bg_job kill 中止任务且不回传", async () => {
+test("bg_ops kill 中止任务且不回传", async () => {
 	const { tools, sent } = setup();
 	let aborted = false;
 	const ctx = {
@@ -510,8 +510,8 @@ test("bg_job kill 中止任务且不回传", async () => {
 
 	const started = await tools.get("bash_bg").execute("call-1", { command: "sleep 60" }, undefined, undefined, ctx);
 	const id = started.details.jobs[0].id;
-	const killed = await tools.get("bg_job").execute("call-2", { action: "kill", id });
-	assert.equal(killed.content[0].text, `bg_job ${id} killed.`);
+	const killed = await tools.get("bg_ops").execute("call-2", { action: "kill", id });
+	assert.equal(killed.content[0].text, `bg_ops ${id} killed.`);
 
 	await until(() => aborted);
 	await new Promise((resolve) => setTimeout(resolve, 20));
@@ -523,7 +523,7 @@ test("并发上限 64：超出直接拒绝", async () => {
 	const ctx = { executeTool: () => new Promise(() => {}) };
 	for (let index = 0; index < 64; index += 1) {
 		const result = await tools.get("bash_bg").execute(`call-${index}`, { command: `cmd-${index}` }, undefined, undefined, ctx);
-		assert.match(result.content[0].text, /bg_job .+ started in background/);
+		assert.match(result.content[0].text, /bg_ops .+ started in background/);
 	}
 	const refused = await tools.get("bash_bg").execute("call-65", { command: "cmd-65" }, undefined, undefined, ctx);
 	assert.match(refused.content[0].text, /^Error: too many background jobs \(max 64\)/);
@@ -566,7 +566,7 @@ test("session_shutdown 中止在跑任务且不再回传", async () => {
 	await until(() => aborted);
 	await new Promise((resolve) => setTimeout(resolve, 20));
 	assert.equal(sent.length, 0);
-	assert.match((await tools.get("bg_job").execute("call-2", { action: "list" })).content[0].text, new RegExp(id));
+	assert.match((await tools.get("bg_ops").execute("call-2", { action: "list" })).content[0].text, new RegExp(id));
 });
 
 test("session_start 重入：清掉已完成记录且不重复注册", async () => {
@@ -575,12 +575,12 @@ test("session_start 重入：清掉已完成记录且不重复注册", async () 
 	const ctx = { executeTool: async (name: string) => outcome(name, "ok", { exit_code: 0 }) };
 	await tools.get("bash_bg").execute("call-1", { command: "true" }, undefined, undefined, ctx);
 	await new Promise((resolve) => setTimeout(resolve, 20));
-	assert.match((await tools.get("bg_job").execute("call-2", { action: "list" })).content[0].text, /bg_job list: 0 running, 1 finished\./);
+	assert.match((await tools.get("bg_ops").execute("call-2", { action: "list" })).content[0].text, /bg_ops list: 0 running, 1 finished\./);
 
 	// rebindCurrentSession 会在同一 runner 上二次触发 session_start
 	await handlers.get("session_start")!({ type: "session_start" }, {});
 	assert.equal(captured.length, registeredCount, "重入不该重复注册工具");
-	assert.equal((await tools.get("bg_job").execute("call-3", { action: "list" })).content[0].text, "bg_job list: no jobs.");
+	assert.equal((await tools.get("bg_ops").execute("call-3", { action: "list" })).content[0].text, "bg_ops list: no jobs.");
 });
 
 // ─── 前台等待预算：晋升 ───
@@ -631,13 +631,13 @@ test("前台 bash 到点晋升：立刻返回、入任务表、结束时照常�
 	const result = await tools.get("bash").execute("call-1", { command: "npm test" }, parent.signal, undefined, {});
 	const id = result.details.promoted as string;
 
-	assert.match(result.content[0].text, /^bash promoted to bg_job [0-9a-f]{8} after /);
+	assert.match(result.content[0].text, /^bash promoted to bg_ops [0-9a-f]{8} after /);
 	assert.match(result.content[0].text, /Still running, last output /);
 	assert.match(result.content[0].text, /\.$/);
 
 	// 已经在任务表里，且带上了入参
-	const shown = await tools.get("bg_job").execute("call-2", { action: "show", id }, undefined);
-	assert.match(shown.content[0].text, new RegExp(`^bg_job ${id} — bash \\(promoted\\) · running · `));
+	const shown = await tools.get("bg_ops").execute("call-2", { action: "show", id }, undefined);
+	assert.match(shown.content[0].text, new RegExp(`^bg_ops ${id} — bash \\(promoted\\) · running · `));
 	assert.match(shown.content[0].text, /command: npm test/);
 	assert.match(shown.content[0].text, /output so far:\npartial output/);
 
@@ -647,7 +647,7 @@ test("前台 bash 到点晋升：立刻返回、入任务表、结束时照常�
 
 	bash.finish("all good");
 	await until(() => sent.length === 1);
-	assert.match(sent[0]!.message.content, new RegExp(`^\\[bg_job ${id}\\] bash \\(promoted\\) · npm test — done · exit 0 · `));
+	assert.match(sent[0]!.message.content, new RegExp(`^\\[bg_ops ${id}\\] bash \\(promoted\\) · npm test — done · exit 0 · `));
 	assert.match(sent[0]!.message.content, /all good$/);
 });
 
@@ -678,7 +678,7 @@ test("显式 timeout 照样晋升，timeout 继续作用在后台任务上", asy
 	const bash = hangingBash();
 	const { tools } = setup({ promoteAfterSeconds: 0.05, createBash: () => bash.definition });
 	const result = await tools.get("bash").execute("call-1", { command: "true", timeout: 600 }, undefined, undefined, {});
-	assert.match(result.content[0].text, /^bash promoted to bg_job /);
+	assert.match(result.content[0].text, /^bash promoted to bg_ops /);
 	bash.finish("ok");
 });
 
@@ -701,17 +701,17 @@ test("前台 codemode 到点晋升：活动信号来自嵌套调用快照", asyn
 	const { tools, sent } = setup({ promoteAfterSeconds: 0.05, codemode: definition });
 	const result = await tools.get("codemode").execute("call-1", { code: "return 42" }, undefined, undefined, {});
 	const id = result.details.promoted as string;
-	assert.match(result.content[0].text, /^codemode promoted to bg_job [0-9a-f]{8} after /);
+	assert.match(result.content[0].text, /^codemode promoted to bg_ops [0-9a-f]{8} after /);
 	assert.match(result.content[0].text, /1 call so far, current: bash \(/);
 
-	const shown = await tools.get("bg_job").execute("call-2", { action: "show", id }, undefined);
-	assert.match(shown.content[0].text, new RegExp(`^bg_job ${id} — codemode \\(promoted\\) · running · `));
+	const shown = await tools.get("bg_ops").execute("call-2", { action: "show", id }, undefined);
+	assert.match(shown.content[0].text, new RegExp(`^bg_ops ${id} — codemode \\(promoted\\) · running · `));
 	assert.match(shown.content[0].text, /script: return 42/);
 	assert.match(shown.content[0].text, /\(no output yet\)/);
 
 	settle({ content: [{ type: "text", text: "Script completed\n42" }], details: { calls: [] } });
 	await until(() => sent.length === 1);
-	assert.match(sent[0]!.message.content, new RegExp(`^\\[bg_job ${id}\\] codemode \\(promoted\\) · return 42 — done · `));
+	assert.match(sent[0]!.message.content, new RegExp(`^\\[bg_ops ${id}\\] codemode \\(promoted\\) · return 42 — done · `));
 });
 
 test("晋升不受并发上限限制", async () => {
@@ -725,7 +725,7 @@ test("晋升不受并发上限限制", async () => {
 	assert.match(refused.content[0].text, /^Error: too many background jobs \(max 64\)/);
 
 	const promoted = await tools.get("bash").execute("call-p", { command: "npm test" }, undefined, undefined, {});
-	assert.match(promoted.content[0].text, /^bash promoted to bg_job /);
+	assert.match(promoted.content[0].text, /^bash promoted to bg_ops /);
 	bash.finish("done");
 });
 
@@ -735,26 +735,26 @@ test("promoteAfterSeconds 为 0 时不注册覆盖版", () => {
 	assert.equal(tools.has("bash_bg"), true);
 });
 
-test("bg_job show：未知 id 与缺少 id 都报错", async () => {
+test("bg_ops show：未知 id 与缺少 id 都报错", async () => {
 	const { tools } = setup();
 	assert.equal(
-		(await tools.get("bg_job").execute("call-1", { action: "show", id: "zzzzzzzz" }, undefined)).content[0].text,
+		(await tools.get("bg_ops").execute("call-1", { action: "show", id: "zzzzzzzz" }, undefined)).content[0].text,
 		"Error: no background job with id 'zzzzzzzz'.",
 	);
 	assert.equal(
-		(await tools.get("bg_job").execute("call-2", { action: "show" }, undefined)).content[0].text,
+		(await tools.get("bg_ops").execute("call-2", { action: "show" }, undefined)).content[0].text,
 		"Error: id is required for show.",
 	);
 });
 
-test("bg_job kill 对已结束的任务报退出码与耗时", async () => {
+test("bg_ops kill 对已结束的任务报退出码与耗时", async () => {
 	const { tools } = setup();
 	const ctx = { executeTool: async (name: string) => outcome(name, "ok", { exit_code: 0 }) };
 	const started = await tools.get("bash_bg").execute("call-1", { command: "true" }, undefined, undefined, ctx);
 	const id = started.details.jobs[0].id;
 	await new Promise((resolve) => setTimeout(resolve, 20));
-	const killed = await tools.get("bg_job").execute("call-2", { action: "kill", id }, undefined);
-	assert.match(killed.content[0].text, new RegExp(`^bg_job ${id} already finished with exit 0 in [0-9.]+s\\.$`));
+	const killed = await tools.get("bg_ops").execute("call-2", { action: "kill", id }, undefined);
+	assert.match(killed.content[0].text, new RegExp(`^bg_ops ${id} already finished with exit 0 in [0-9.]+s\\.$`));
 });
 
 test("金样：覆盖目标的 schema 与 outputSchema 仍与内置 bash 一致", async () => {
@@ -771,33 +771,33 @@ test("金样：覆盖目标的 schema 与 outputSchema 仍与内置 bash 一致"
 	]);
 });
 
-test("守则不分工具，全挂在 bg_job 上；长命令的名字与阈值都跟后端和预算走", () => {
+test("守则不分工具，全挂在 bg_ops 上；长命令的名字与阈值都跟后端和预算走", () => {
 	const both = setup({ promoteAfterSeconds: 90 });
-	assert.deepEqual(both.tools.get("bg_job").promptGuidelines, [
+	assert.deepEqual(both.tools.get("bg_ops").promptGuidelines, [
 		"Use bash_bg or codemode_bg for commands or scripts that may take over 90 seconds.",
-		"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
+		"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 	assert.equal(both.tools.get("bash_bg").promptGuidelines, undefined);
 	assert.equal(both.tools.get("codemode_bg").promptGuidelines, undefined);
 
 	// 预算关闭：阈值退回默认 3 分钟（「长命令用后台工具」不依赖兜底是否开启）
 	const off = setup({ promoteAfterSeconds: 0 });
-	assert.deepEqual(off.tools.get("bg_job").promptGuidelines, [
+	assert.deepEqual(off.tools.get("bg_ops").promptGuidelines, [
 		"Use bash_bg or codemode_bg for commands or scripts that may take over 3 minutes.",
-		"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
+		"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 
 	// 只有一个后端时不点名模型看不见的工具
 	const bashOnly = setup({ active: ["bash"] });
-	assert.deepEqual(bashOnly.tools.get("bg_job").promptGuidelines, [
+	assert.deepEqual(bashOnly.tools.get("bg_ops").promptGuidelines, [
 		"Use bash_bg for commands that may take over 3 minutes.",
-		"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
+		"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 
 	const codemodeOnly = setup({ active: ["codemode"] });
-	assert.deepEqual(codemodeOnly.tools.get("bg_job").promptGuidelines, [
+	assert.deepEqual(codemodeOnly.tools.get("bg_ops").promptGuidelines, [
 		"Use codemode_bg for scripts that may take over 3 minutes.",
-		"Never wait, poll, or sleep for a bg_job (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
+		"Never wait, poll, or sleep for a bg_ops (including promoted ones). Its output arrives automatically when done, so continue other work or end your turn immediately.",
 	]);
 });
 
@@ -810,7 +810,7 @@ test("running background jobs register as process activity", async () => {
 	const id = started.details.jobs[0].id;
 	assert.equal(hasBusyActivity(), true);
 
-	await tools.get("bg_job")!.execute("call-2", { action: "kill", id }, undefined, undefined, ctx);
+	await tools.get("bg_ops")!.execute("call-2", { action: "kill", id }, undefined, undefined, ctx);
 	assert.equal(hasBusyActivity(), false);
 });
 
@@ -949,19 +949,19 @@ test("完成消息 details 带上来源、全文路径与截断信息", async ()
 	});
 });
 
-test("bg_job show：折叠只画尾部，展开显示全部；全文路径保留在头块", async () => {
+test("bg_ops show：折叠只画尾部，展开显示全部；全文路径保留在头块", async () => {
 	const fake = setup();
 	const ctx = { executeTool: async () => truncatedBashOutcome() };
 	const started = await fake.tools.get("bash_bg").execute("call-1", { command: "seq 1 120" }, undefined, undefined, ctx);
 	const id = started.details.jobs[0].id;
 	await until(() => fake.sent.length === 1);
 
-	const tool = fake.tools.get("bg_job");
+	const tool = fake.tools.get("bg_ops");
 	const result = await tool.execute("call-2", { action: "show", id }, undefined, undefined, ctx);
 	const context = { keyHint: keyHintStub, toolCallId: "call-2", expanded: false };
 
 	const collapsed = renderText(tool.renderResult(result, { expanded: false, isPartial: false }, plainTheme, context));
-	assert.match(collapsed, /^bg_job .* — bash_bg · done/m);
+	assert.match(collapsed, /^bg_ops .* — bash_bg · done/m);
 	assert.match(collapsed, /command: seq 1 120/);
 	assert.match(collapsed, /full output: C:\/Temp\/pi-bash-abc\.log/);
 	assert.match(collapsed, /ctrl\+o to expand/);

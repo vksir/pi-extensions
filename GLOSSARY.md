@@ -169,15 +169,15 @@ _Avoid_: 自动会话名、AI 标题、tab title
 ### 后台任务（pi-bg）
 
 **后台任务 (bg job)**：
-立刻把控制权交还模型、自身继续执行的一次命令或脚本，拥有一个 8 位十六进制的任务 id。两种来源：由 `bash_bg` / `codemode_bg` 直接启动，或由前台调用到点转后台（见「转后台」）。id 在文本与工具参数之外一律写作 `bg_job <id>`，不单独出现（避免与子 Agent 的 id 混淆）。
+立刻把控制权交还模型、自身继续执行的一次命令或脚本，拥有一个 8 位十六进制的任务 id。两种来源：由 `bash_bg` / `codemode_bg` 直接启动，或由前台调用到点转后台（见「转后台」）。id 在文本与工具参数之外一律写作 `bg_ops <id>`，不单独出现（避免与子 Agent 的 id 混淆）。
 _Avoid_: 异步任务、后台进程、job、subprocess
 
 **结果回传 (bg delivery)**：
-后台任务结束时把输出作为 `pi-bg` 自定义消息投递给会话的动作；投递点是当前 turn 的工具跑完、下一次 LLM 调用之前，agent 空闲时立刻起一轮。被 `bg_job kill` 终止的任务不回传。
+后台任务结束时把输出作为 `pi-bg` 自定义消息投递给会话的动作；投递点是当前 turn 的工具跑完、下一次 LLM 调用之前，agent 空闲时立刻起一轮。被 `bg_ops kill` 终止的任务不回传。
 _Avoid_: 通知、回调、推送、notify
 
 **启用联动 (availability)**：
-三个后台工具都跟着内置工具的启用状态走：`bash` 未启用就不注册 `bash_bg`，两个后端都未启用就连 `bg_job` 也不注册。schema 复用 `getAllTools()` 里内置工具的那一份，所以不是「功能相同」的承诺，而是同一份声明。
+三个后台工具都跟着内置工具的启用状态走：`bash` 未启用就不注册 `bash_bg`，两个后端都未启用就连 `bg_ops` 也不注册。schema 复用 `getAllTools()` 里内置工具的那一份，所以不是「功能相同」的承诺，而是同一份声明。
 _Avoid_: 动态开关、条件注册、feature flag
 
 **委托 (delegation)**：
@@ -215,19 +215,31 @@ _Avoid_: 会话 id、uuid、handle、agent 名
 _Avoid_: label、别名、标题、会话名
 
 **回信 (reply)**：
-agent 收到消息后自己调用 `agent_job send` 发回去的回应。扩展不代发、不代收、不判断一条消息该不该回。发起一条新任务与回一条消息是同一个动作，只差在模型怎么想。
+agent 收到消息后自己调用 `agent_ops send` 发回去的回应。扩展不代发、不代收、不判断一条消息该不该回。发起一条新任务与回一条消息是同一个动作，只差在模型怎么想。
 _Avoid_: 自动回发、回调、completion、汇报、result
 
 **等回信 (pending reply)**：
 本进程发过消息、还没收到回信的目标。发几条记几笔；只有收到 `type="reply"` 才销一笔，`task` 是新活、不销账。目标整棵子树都退出了账还没清，扩展补一条 `type="notice"` 消息 `It exited without replying.`，免得发消息的一方永远等下去。只在有账时每 10 秒查一次。
 _Avoid_: 超时、TTL、watchdog、崩溃通知
 
+**轮次停止 (stopped)**：
+目标这一轮干完了（状态 `idle` / `done`），进程还在、还能 `send` 过去；记账还没销就补一条 `It stopped without replying.`。与「退出」是两件事：停下来的 agent 收到消息会重新开工。卡弹窗与以错误收场另有通知（`blocked` / `error`），不归这一条。
+_Avoid_: 退出、结束、kill、关掉
+
+**退出 (exited)**：
+agent 的 hc 终端没了（正常结束、被 `kill`、崩溃）。会话文件仍在磁盘上，只能按 id `resume` 回来；记账还没销就补一条 `It exited without replying.`。
+_Avoid_: 停止、停了、结束
+
+**kill（`agent_ops` 的动作）**：
+结束一个后代 agent：先发 `ctrl+d` 请它自己退出（每下宽限 5 秒、最多两下），宽限内没走才 `hc.kill` 硬杀。只能作用于自己的子树，对自己动手直接报错。只讲结果，不讲手法——名字不区分「请它退」与「硬杀」。
+_Avoid_: stop、terminate、shutdown、关闭工具
+
 **销毁倒计时 (destroy countdown)**：
 子 agent 空闲满 `destroy_time`（默认 180 秒）后自行退出、由 hc 删掉终端的机制；`0` 表示永不销毁。只有「安静」时才计时——还有活着的子终端、运行中的后台任务、进程内子 agent、cron job，都不算安静。任何新入站立即清零。销毁只回收终端与进程，会话文件仍在磁盘上，可按 id resume。
 _Avoid_: TTL、超时、idle timeout、GC、回收
 
 **消息信封 (agent message)**：
-agent 之间的一条消息，单一根元素 `<agent_message from="7f3a" name="reviewer" type="task">`，`type` 为 `task` / `reply` / `notice`；正文在 `<content>` 里（统一缩进 4 格，解析剥回）；`task` 再带 `<note>` 说明输出不会自动回传、要回就用 `agent_job send`。不写发送方地址：寻址一律用 id。
+agent 之间的一条消息，单一根元素 `<agent_message from="7f3a" name="reviewer" type="task">`，`type` 为 `task` / `reply` / `notice`；正文在 `<content>` 里（统一缩进 4 格，解析剥回）；`task` 再带 `<note>` 说明输出不会自动回传、要回就用 `agent_ops send`。不写发送方地址：寻址一律用 id。
 _Avoid_: 信封、header、前缀、metadata、标记、result
 
 **会话推导 (derived session id)**：

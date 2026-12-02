@@ -26,8 +26,8 @@ node --test tests/*.test.ts
 | [pi-context](extensions/pi-context.ts) | `/context` 触发一次空转请求，导出这次请求的系统提示词与工具声明（含 codemode 动态描述），两者同源 |
 | [pi-cron](extensions/pi-cron.ts) | 进程级 cron job：`cron` 工具（create / list / delete）按 cron 表达式反复把一段 prompt 交给 agent；人工入口是 `/cron [间隔] [once] <prompt>`（省略间隔按 `15m`）、`/cron list`、`/cron delete [id]` |
 | [pi-btw](extensions/pi-btw.ts) | 顺带分派：仅在 herdr / herdr app 环境注册 `/btw [消息]`，新开一个标签，fork 当前会话启动 pi，可把消息作为首条消息递交；本轮还在跑时先把 fork 源截到上一个完整轮次，避免新会话继承半截 turn（见 [ADR-0008](docs/adr/0008-btw-forks-at-turn-boundary.md)） |
-| [pi-bg](extensions/pi-bg.ts) | 后台运行：`bash_bg` / `codemode_bg` 立即返回，结束后把结果作为消息回发；前台 `bash` / `codemode` 超过等待预算（默认 3 分钟）自动转成后台任务；`bg_job` 工具（list / show / kill）与 `/bg` 命令查看/终止，并与内置工具的启用状态联动 |
-| [pi-herdr-agent](extensions/pi-herdr-agent.ts) | 用 herdr-core（hc）的终端树跑子 agent：`agent` 拉起、`agent_job` 管理（list / send / stop），消息进来一律交给 pi 插入当前轮（不吞、不排队）；回信由 agent 自己 `send`，扩展不代发；`/agent list` 显示 agent 树；仅 herdr app + hc 环境生效 |
+| [pi-bg](extensions/pi-bg.ts) | 后台运行：`bash_bg` / `codemode_bg` 立即返回，结束后把结果作为消息回发；前台 `bash` / `codemode` 超过等待预算（默认 3 分钟）自动转成后台任务；`bg_ops` 工具（list / show / kill）与 `/bg` 命令查看/终止，并与内置工具的启用状态联动 |
+| [pi-herdr-agent](extensions/pi-herdr-agent.ts) | 用 herdr-core（hc）的终端树跑子 agent：`agent` 拉起、`agent_ops` 管理（list / send / kill），消息进来一律交给 pi 插入当前轮（不吞、不排队）；回信由 agent 自己 `send`，扩展不代发；`/agent list` 显示 agent 树；仅 herdr app + hc 环境生效 |
 | [pi-progress](extensions/pi-progress.ts) | 长任务进展：`progress` 工具让模型用一句话报告当前阶段，显示在输入框上方的 widget（每条带 `HH:MM`，最新一条有 `▌` 强调条，当前轮次最多 5 条），下次轮次开始时清空；`/progress` 按轮次列出本会话全部记录（含历史轮次）；子代理照常注册 |
 
 `/balance codex` 需要先通过 `/login openai-codex` 登录 ChatGPT Plus/Pro 订阅。`/balance opencode` 查 OpenCode Go 的 5 小时/周/月额度，需要先配置 `opencode-go` 的 API Key。
@@ -209,25 +209,25 @@ node --test 'tests/herdr.test.ts' 'tests/pi-btw.test.ts' 'tests/session-snapshot
 
 两个后台工具都是内置工具的**薄壳**：真正的执行委托给 `bash` / `codemode`（`ctx.executeTool`），因此截断（`bash` 是尾部 2000 行 / 50KB + 全文临时文件；`codemode` 是它自己的 10k token 预算）、退出码、结构化输出、`tool_call` hook 与权限检查全部与内置逐字一致；后台脚本里调 `tools.*` 的语义也与 `codemode` 相同。为什么不自研、也不做成 `bash` 的一个参数，见 [ADR-0006](docs/adr/0006-bg-tools-delegate-to-builtin.md)。
 
-- **TUI 回显与内置 bash 工具一致**：完成消息卡片、`bg_job show` 的工具结果、`/bg show` 的卡片，折叠时都只画最后 5 个视觉行（按终端宽度折行后的行）并在顶部提示 `ctrl+o to expand`；输出被内置工具截断时，正文末尾的脚注改画成 `[Full output: … Truncated: showing X of Y lines]` 一行。模型看到的正文不变：`bash_bg` 继承内置 bash 的尾部截断，`codemode_bg` 继承 codemode 的 token 截断。实现集中在 `lib/tui/visual-tail.ts`。
-- 启动返回只有一行 `bg_job b3f1a2c4 started in background.`，完整结果**不**出现在 tool result 里，而是任务结束时以自定义消息 `pi-bg` 回传：头行 `[bg_job b3f1a2c4] bash_bg · npm test — done · exit 0 · 12s`，空行后是内置工具的原样输出（空输出为 `(no output)`）。
+- **TUI 回显与内置 bash 工具一致**：完成消息卡片、`bg_ops show` 的工具结果、`/bg show` 的卡片，折叠时都只画最后 5 个视觉行（按终端宽度折行后的行）并在顶部提示 `ctrl+o to expand`；输出被内置工具截断时，正文末尾的脚注改画成 `[Full output: … Truncated: showing X of Y lines]` 一行。模型看到的正文不变：`bash_bg` 继承内置 bash 的尾部截断，`codemode_bg` 继承 codemode 的 token 截断。实现集中在 `lib/tui/visual-tail.ts`。
+- 启动返回只有一行 `bg_ops b3f1a2c4 started in background.`，完整结果**不**出现在 tool result 里，而是任务结束时以自定义消息 `pi-bg` 回传：头行 `[bg_ops b3f1a2c4] bash_bg · npm test — done · exit 0 · 12s`，空行后是内置工具的原样输出（空输出为 `(no output)`）。
 - 回传走 `pi.sendMessage(..., { deliverAs: "steer", triggerTurn: true })`：不打断当前 LLM 调用，当前 turn 的工具跑完、下次调用前投递；agent 空闲时立刻起一轮。与 [@tintinweb/pi-subagents](https://www.npmjs.com/package/@tintinweb/pi-subagents) 的后台 Agent 同一通道。
 - 后台任务受**自己的** `AbortController` 约束。发起它的 tool call 被 Esc 中断不会连坐杀掉后台任务。
-- **前台自动转后台**：模型直接调用 `bash` / `codemode` 时，超过等待预算还没结束，就把执行中的命令/脚本转成后台任务、立刻把控制权交还模型，进程/沙箱**不重启**。返回 `bash promoted to bg_job b3f1a2c4 after 5m00s. Still running, last output 1m42s ago.`，之后按后台任务同一套回传。为什么可以覆盖内置工具、以及这条能力的退场条件，见 [ADR-0010](docs/adr/0010-foreground-budget-promotes-to-bg.md)。
+- **前台自动转后台**：模型直接调用 `bash` / `codemode` 时，超过等待预算还没结束，就把执行中的命令/脚本转成后台任务、立刻把控制权交还模型，进程/沙箱**不重启**。返回 `bash promoted to bg_ops b3f1a2c4 after 5m00s. Still running, last output 1m42s ago.`，之后按后台任务同一套回传。为什么可以覆盖内置工具、以及这条能力的退场条件，见 [ADR-0010](docs/adr/0010-foreground-budget-promotes-to-bg.md)。
   - 只发生在模型直接调用那一层：脚本里的 `tools.bash`、`bash_bg` 的委托都是嵌套调用，永不转后台，返回形状与内置逐字一致。
   - 模型显式给的 `timeout` 照旧透传给内置实现：到点仍然失败，只是不再让整轮陪它卡住。
   - 晋升不受并发上限限制；`bash_bg` / `codemode_bg` 仍受 64 上限。
   - 晋升后父轮 Esc 不再连坐（与后台任务一致）。
   - 等待预算 = `settings.json` 的 `pi-bg.promoteAfterSeconds`（默认 `180`，`<= 0` 关闭；关闭时连覆盖版都不注册）。
-- **任务 id 一律写成 `bg_job <id>`**：启动返回、完成消息、列表、`bg_job kill` 的回显都是 `bg_job a3307cb8 started in background` 这种形式。裸 8 位十六进制 id 与子 Agent 的 id 同形，模型会误调 `get_subagent_result`，所以 id 从不单独出现。
-- `bg_job` 工具与 `/bg` 命令：列出在跑任务与最近 20 条已完成记录；`bg_job show <id>`（或 `/bg show <id>`）打印命令/脚本、状态与输出（在跑任务给已产出的部分）；`bg_job kill <id>`（或 `/bg kill`）中止任务，连带杀掉它的进程树。`bash_bg` / `codemode_bg` 同时最多 64 个任务，超出直接拒绝（转后台的不占这个名额）。
-- **来源标签分两类**：起过的写 `bash_bg` / `codemode_bg`，转后台的写 `bash (promoted)` / `codemode (promoted)`。`bg_job list` 行、`bg_job show` 头行、完成消息头行、`/bg` 卡片、TUI 里 `bg_job list` 的行，全部共用 `originLabel()`——两类任务的 kind 相同，不写这个标签就分不出哪条是被接走的。
-- **没有 `wait`**：任务结束后结果**只**以 `pi-bg` 消息回传，收尾在后台完成，不阻塞任何一轮。提示词里因此有一条《Never wait, poll, or sleep for a bg_job》——干等既拿不到更快的答案，又白占一轮；晋升出来的任务同样是 `bg_job`，也被同一条规则管住，守则后半句直接告诉模型「做别的活或立刻结束回合」。晋升返回里另补一句回传事实（“输出会作为消息回来”）：曾观察到模型晋升后接不上远处的守则，连环再拉 sleep，把事实放到决策点才接得上。
-- **与内置工具的启用状态联动**：三个工具都在 `session_start` 里注册，注册前读 `getActiveTools()`。`bash` 未启用就根本不注册 `bash_bg`，`codemode` 未启用就不注册 `codemode_bg`，两个都未启用就连 `bg_job` 也不注册。schema 直接复用 `getAllTools()` 里内置工具的那一份，所以 pi 给内置工具加参数时这里不用跟。`prepareLoadout` 只兜「会话中途被 `setActiveTools` 关掉」这条快照覆盖不到的路径。
+- **任务 id 一律写成 `bg_ops <id>`**：启动返回、完成消息、列表、`bg_ops kill` 的回显都是 `bg_ops a3307cb8 started in background` 这种形式。裸 8 位十六进制 id 与子 Agent 的 id 同形，模型会误调 `get_subagent_result`，所以 id 从不单独出现。
+- `bg_ops` 工具与 `/bg` 命令：列出在跑任务与最近 20 条已完成记录；`bg_ops show <id>`（或 `/bg show <id>`）打印命令/脚本、状态与输出（在跑任务给已产出的部分）；`bg_ops kill <id>`（或 `/bg kill`）中止任务，连带杀掉它的进程树。`bash_bg` / `codemode_bg` 同时最多 64 个任务，超出直接拒绝（转后台的不占这个名额）。
+- **来源标签分两类**：起过的写 `bash_bg` / `codemode_bg`，转后台的写 `bash (promoted)` / `codemode (promoted)`。`bg_ops list` 行、`bg_ops show` 头行、完成消息头行、`/bg` 卡片、TUI 里 `bg_ops list` 的行，全部共用 `originLabel()`——两类任务的 kind 相同，不写这个标签就分不出哪条是被接走的。
+- **没有 `wait`**：任务结束后结果**只**以 `pi-bg` 消息回传，收尾在后台完成，不阻塞任何一轮。提示词里因此有一条《Never wait, poll, or sleep for a bg_ops》——干等既拿不到更快的答案，又白占一轮；晋升出来的任务同样是 `bg_ops`，也被同一条规则管住，守则后半句直接告诉模型「做别的活或立刻结束回合」。晋升返回里另补一句回传事实（“输出会作为消息回来”）：曾观察到模型晋升后接不上远处的守则，连环再拉 sleep，把事实放到决策点才接得上。
+- **与内置工具的启用状态联动**：三个工具都在 `session_start` 里注册，注册前读 `getActiveTools()`。`bash` 未启用就根本不注册 `bash_bg`，`codemode` 未启用就不注册 `codemode_bg`，两个都未启用就连 `bg_ops` 也不注册。schema 直接复用 `getAllTools()` 里内置工具的那一份，所以 pi 给内置工具加参数时这里不用跟。`prepareLoadout` 只兜「会话中途被 `setActiveTools` 关掉」这条快照覆盖不到的路径。
 - **存续域与会话绑定**：`/new`、`/reload`、`/resume`、`/fork`、退出都会触发 `session_shutdown`，一律中止全部在跑任务；`/new` 与 `/reload` 还会重建扩展实例，任务表随之清空。已完成但未回传的结果随会话一起消失，与 pi-cron 同一取舍（[ADR-0001](docs/adr/0001-cron-tasks-are-process-scoped.md)）。
-- **文案**：给模型的文字全部在 `extensions/prompt/pi-bg.ts`，规则见 `extensions/prompt/README.md`。两条跨调用的规则（《长命令用后台工具》《不许 wait / poll / sleep》）都挂在 `bg_job` 的 `promptGuidelines` 里：守则平铺进 rules 段，本来就不分工具，而文案里所有后台任务（含晋升出来的）都叫 `bg_job`，挂一处就盖全；只有一个后端可用时第一句由 `backgroundTools()` 自动收窄到那个工具名。除晋升返回的回传事实外不写进返回值。
+- **文案**：给模型的文字全部在 `extensions/prompt/pi-bg.ts`，规则见 `extensions/prompt/README.md`。两条跨调用的规则（《长命令用后台工具》《不许 wait / poll / sleep》）都挂在 `bg_ops` 的 `promptGuidelines` 里：守则平铺进 rules 段，本来就不分工具，而文案里所有后台任务（含晋升出来的）都叫 `bg_ops`，挂一处就盖全；只有一个后端可用时第一句由 `backgroundTools()` 自动收窄到那个工具名。除晋升返回的回传事实外不写进返回值。
 - **缓存稳定性**：三个工具在首次 `session_start` 注册一次（幂等守卫挡住 `rebindCurrentSession` 的二次触发），`description` / `promptSnippet` / `parameters` 全部确定，`prepareLoadout` 是纯函数，所以一局会话内系统提示词、工具列表与顺序都不变。`session_shutdown` 不区分 reason，五种理由都是「离开这个会话」。
-- **Windows + Git Bash 的不保证项**：pi 的 `killProcessTree` 在 Windows 上用 `taskkill /F /T <pid>`，而 MSYS 子进程（`sleep`、`grep` 这类）在 Windows 记录的父进程并不是 bash，所以中止后可能残留孤儿进程。对前台 `bash` 调用按 Esc 是**完全一样**的行为，不是 pi-bg 引入的。所以 `/new` 与 `bg_job kill` 保证的是「本次会话不再回传、内置执行已收到 abort」，**不是**「进程一定被杀死」——这个保证在 Windows + MSYS 上是弱的。
+- **Windows + Git Bash 的不保证项**：pi 的 `killProcessTree` 在 Windows 上用 `taskkill /F /T <pid>`，而 MSYS 子进程（`sleep`、`grep` 这类）在 Windows 记录的父进程并不是 bash，所以中止后可能残留孤儿进程。对前台 `bash` 调用按 Esc 是**完全一样**的行为，不是 pi-bg 引入的。所以 `/new` 与 `bg_ops kill` 保证的是「本次会话不再回传、内置执行已收到 abort」，**不是**「进程一定被杀死」——这个保证在 Windows + MSYS 上是弱的。
 
 回归测试（Node.js 24+）：
 
@@ -241,8 +241,8 @@ node --test 'tests/pi-bg.test.ts'
 
 两个工具：
 
-- `agent { prompt, name?, model?, thinking?, resume?, destroy_time? }`：拉起子 agent，等 pi 就绪且 prompt 送达后返回 id / name，不等结果。`name` 是 hc 终端名（侧边栏显示），1–32 位 `[a-z0-9._-]`、活终端间唯一，非法或重名直接报错；省略用 agent id。`model` / `thinking` 省略时继承父 agent 当前值。答案不会自动回来：子 agent 要用 `agent_job send` 发给你。`destroy_time` 控制空闲销毁（见下文），默认 180 秒，`0` 表示永不销毁。
-- `agent_job { action, id?, message?, type? }`：`list`（只看得到自己、一级父、一级子、兄弟）、`send`（发给任意 agent，派活与回信都用它；`type` 取 `task`（默认）或 `reply`，不检查对方状态）、`stop`（只能停自己的后代；先发 ctrl+d 请它自己退出，宽限内没走再硬杀）。派发规则见下。
+- `agent { prompt, name?, model?, thinking?, resume?, destroy_time? }`：拉起子 agent，等 pi 就绪且 prompt 送达后返回 id / name，不等结果。`name` 是 hc 终端名（侧边栏显示），1–32 位 `[a-z0-9._-]`、活终端间唯一，非法或重名直接报错；省略用 agent id。`model` / `thinking` 省略时继承父 agent 当前值。答案不会自动回来：子 agent 要用 `agent_ops send` 发给你。`destroy_time` 控制空闲销毁（见下文），默认 180 秒，`0` 表示永不销毁。
+- `agent_ops { action, id?, message?, type? }`：`list`（只看得到自己、一级父、一级子、兄弟）、`send`（发给任意 agent，派活与回信都用它；`type` 取 `task`（默认）或 `reply`，不检查对方状态）、`kill`（只能结束自己的后代；先发 ctrl+d 请它自己退出，宽限内没走再硬杀）。派发规则见下。
 
 消息格式：
 
@@ -252,14 +252,14 @@ node --test 'tests/pi-bg.test.ts'
     正文
   </content>
   <note>
-    Your output is not returned automatically. Use agent_job send with type="reply" to reply.
+    Your output is not returned automatically. Use agent_ops send with type="reply" to reply.
   </note>
 </agent_message>
 ```
 
 `type` 是 `task` / `reply` / `notice`；只有 `task` 带 `<note>`。正文统一缩进 4 格，解析时剥回。设计取舍见 [ADR-0014](docs/adr/0014-message-envelope-is-xml.md)。
 
-TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加粗紫色 `agent_message` 标签 + `← 名字 (id) · 类型` 头行，正文顶格；超过 4 行折叠成 `… N more lines · ctrl+o`，按 ctrl+o 展开。出站的 `agent_job send` 同理：加粗 `agent_job send <id>` 头行，消息内容写在下面，超过 3 行折叠。
+TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加粗紫色 `agent_message` 标签 + `← 名字 (id) · 类型` 头行，正文顶格；超过 4 行折叠成 `… N more lines · ctrl+o`，按 ctrl+o 展开。出站的 `agent_ops send` 同理：加粗 `agent_ops send <id>` 头行，消息内容写在下面，超过 3 行折叠。
 
 人工入口：`/agent list` 以**卡片式森林**渲染当前 hc session 的 agent 树——每棵独立的树一块（`▌` 引导），名字在前、id 在后，状态右对齐（不显示 cwd）；根显示 pi 会话名（无会话名时 `(root)`）；`●` 自己、`↑` 父 agent，父终端已消失的 agent 标「失联」。
 
@@ -275,10 +275,10 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 - **等回信**：每次给某个 agent 发消息记一笔账（同一目标发几条就记几笔），收到一条 `type="reply"` 销一笔；`task` 是新活，不销账。每 10 秒查一次它整棵子树的存活，子树全退了账还没清，就给本地 agent 补一条 `<agent_message … type="notice">It exited without replying.</agent_message>`。这是扩展唯一自己发的消息。
 - **空闲销毁**：子 agent 在 settle 之后开始计时，安静满 `destroy_time`（默认 180 秒）就自己 `ctx.shutdown()`，pi 退出后 hc 按 `rm: true` 删掉终端；会话文件仍在磁盘上，按 id `resume` 就能回来。`0` 表示永不销毁。
 - 只有「安静」才计时：还有活的子终端、运行中的后台任务（pi-bg）、进程内子 agent（pi-subagents）、cron job（pi-cron），都不算；中间两项经 `lib/activity.ts` 的忙探测登记表汇总，没加载的扩展按「不忙」处理。任何新入站（`send` / 人打字 / cron 投递）立即清零。
-- 每 30 秒一拍检查，销毁最多迟到一拍；`hc.list` 读不到时按「忙」处理。一个 `destroy_time: 0` 的子 agent 会永久钉住父 agent（父永远有子），要收尾就用 `stop` 或删 cron。
+- 每 30 秒一拍检查，销毁最多迟到一拍；`hc.list` 读不到时按「忙」处理。一个 `destroy_time: 0` 的子 agent 会永久钉住父 agent（父永远有子），要收尾就用 `kill` 或删 cron。
 - 树深最多三层（root → 子 → 孙），深度 2 的 agent 不再注册 `agent`。
 - resume 不允许换模型 / 思考级别：传了与会话记录不一致的值直接报错（避免缓存整体未命中）。
-- `stop` 只允许自己的后代；它先发 `ctrl+d`（每下宽限 5 秒，最多两下），宽限内没退出才 `hc.kill` 硬杀。root 正常退出时递归清理直接子 agent；硬崩溃留下的孤儿在 `list` 里标 `orphan`。
+- `kill` 只允许自己的后代；它先发 `ctrl+d`（每下宽限 5 秒，最多两下），宽限内没退出才 `hc.kill` 硬杀。root 正常退出时递归清理直接子 agent；硬崩溃留下的孤儿在 `list` 里标 `orphan`。
 - 拉起时 `no_notify: true`：hc 的 note 不进消息通道；消息只有 agent 之间的 `send`。
 - 子 agent settle 时把 pi 内置 reporter 的 OSC `state=done` 在 stdout 层改写成 `state=idle`：hc 侧只看到 `working → idle`，不留下 done（根 agent 不受影响）。
 - 中止（Esc）时没有「待办队列」这种东西，下一条消息进来才会重新开工；对方挂了会收到扩展补的 `type="notice"` 消息（见下文「等回信」）。
@@ -325,7 +325,7 @@ pi-notify 仅在交互 TUI 模式发通知，RPC/JSON/print 等非交互模式�
 | `lib/auto-name.ts` | 自动标签名：标题清洗与最多三次尝试的重试循环 |
 | `lib/hc.ts` | herdr-core 的 JSON-RPC 客户端（命名管道、一行一条） |
 | `lib/agent-protocol.ts` | agent 消息信封（XML 拼装/解析）与名称校验（纯函数） |
-| `lib/tui/` | 全部 TUI 渲染：消息卡片、`agent_job` / `progress` 工具行、`progress` 进展 widget 与 `/progress` 卡片、`/agent list` 树卡片、`/bg` 任务卡片、备注行；规范见 `docs/tui.md` |
+| `lib/tui/` | 全部 TUI 渲染：消息卡片、`agent_ops` / `progress` 工具行、`progress` 进展 widget 与 `/progress` 卡片、`/agent list` 树卡片、`/bg` 任务卡片、备注行；规范见 `docs/tui.md` |
 | `lib/subagents.ts` | pi-subagents 注册表的子 agent 存活探测 |
 | `lib/activity.ts` | 进程级忙探测登记表：pi-bg / pi-cron 各自登记，pi-herdr-agent 汇总 |
 | `lib/cron/schedule.ts` | cron 表达式解析、下次触发、间隔换算（纯函数） |

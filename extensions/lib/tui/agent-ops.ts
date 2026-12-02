@@ -1,18 +1,18 @@
 /**
- * agent_job 的工具调用行 —— transcript 里的 tool call 区域。
+ * agent_ops 的工具调用行 —— transcript 里的 tool call 区域。
  *
  * 展示位置：工具调用那一块的头（调用行）；结果行由 pi 的默认渲染接在下面。
  * 效果（折叠）：
  *
- *   agent_job send 21f943
+ *   agent_ops send 21f943
  *   line01
  *   line02
  *   line03
  *   … (3 more lines, ctrl+o to expand)
  *   Sent to 21f943 (reviewer).
  *
- * 展开（ctrl+o）后显示全部正文。头行：工具名 `agent_job` 白色加粗，子动作（send/stop）与 `name (id)` 灰色；
- * 正文用 `muted`；list / stop 只出头行，不带正文。
+ * 展开（ctrl+o）后显示全部正文。头行：工具名 `agent_ops` 白色加粗，子动作（send/kill）与 `name (id)` 灰色；
+ * 正文用 `muted`；list / kill 只出头行，不带正文。
  */
 
 import type { Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
@@ -20,7 +20,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { agentLabel } from "./names.ts";
 
 /** 工具调用行只关心这三个字段；具体参数类型由扩展保证。 */
-export interface AgentJobCallArgs {
+export interface AgentOpsCallArgs {
 	action?: string;
 	id?: string;
 	message?: string;
@@ -48,14 +48,14 @@ export function previewArg(text: string, expanded: boolean, theme: Theme, hint: 
 	return `${shown.join("\n")}\n${theme.fg("dim", `… (${detail}, `)}${hint}${theme.fg("dim", ")")}`;
 }
 
-/** 渲染工具调用行；扩展用 `createAgentJobRenderCall(resolveName)` 产出后挂到 `agent_job.renderCall`。 */
-export function createAgentJobRenderCall(
+/** 渲染工具调用行；扩展用 `createAgentOpsRenderCall(resolveName)` 产出后挂到 `agent_ops.renderCall`。 */
+export function createAgentOpsRenderCall(
 	resolveName: (id: string) => string | undefined,
 ): NonNullable<ToolRenderers["renderCall"]> {
 	return (raw, theme, context) => {
-		const args = raw as unknown as AgentJobCallArgs;
+		const args = raw as unknown as AgentOpsCallArgs;
 		const action = args.action ?? "";
-		const verb = `${theme.fg("toolTitle", theme.bold("agent_job"))} ${theme.fg("muted", action)}`;
+		const verb = `${theme.fg("toolTitle", theme.bold("agent_ops"))} ${theme.fg("muted", action)}`;
 		const head = args.id ? `${verb} ${theme.fg("muted", agentLabel(args.id, resolveName(args.id)))}` : verb;
 		if (args.action !== "send" || !args.message) return new Text(head, 0, 0);
 

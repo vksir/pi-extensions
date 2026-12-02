@@ -18,12 +18,12 @@
  *   `PI_AGENT_DESTROY_TIME`（空闲销毁秒数，0 = 不销毁）。
  *
  * 消息（派发规则）：
- * - `agent_job send` 不检查对方状态：派活与回信都用它，扩展只负责把消息送进对方终端。
+ * - `agent_ops send` 不检查对方状态：派活与回信都用它，扩展只负责把消息送进对方终端。
  * - 收到消息一律原样放行：空闲就起一轮，忙就由 pi 按 steering / follow-up 模式插进当前轮。
  *   扩展不吞消息、不排队、不合并 —— 谁该读、什么时候读由 pi 与模型决定。
  * - 回信由模型自己决定：扩展只补一条「对方整棵子树都退出了、还没回信」的通知。
  * - 消息用 `<agent_message from name type>` + `<content>`（+ task 的 `<note>`）包好，模型只写正文；回信走
- *   `agent_job send` 的 `type="reply"`，`<note>` 只出现在 task 上。
+ *   `agent_ops send` 的 `type="reply"`，`<note>` 只出现在 task 上。
  * - 拉起时 `no_notify: true`：hc 自己的 note 不参与语义。
  *
  * 生命周期：`session_shutdown(reason=quit)` 时杀掉自己的直接子 agent（递归由各自的
@@ -38,7 +38,7 @@
  *
  * hc 连接：每个 pi 进程一条懒建的长连接，第一次调用 hc API 时建连，之后所有调用复用；
  * `/reload` 与退出时关闭，下次再从懒建开始。新 core（framed）上再挂 `events.subscribe`：
- * 子终端进出、目标终端退出都是推送，空闲销毁 / 等回信 / stop 不再定时 `terminal.list`
+ * 子终端进出、目标终端退出都是推送，空闲销毁 / 等回信 / kill 不再定时 `terminal.list`
  * 或 `terminal.get`；旧 core（或订阅断了）才退回轮询。
  *
  * 状态：pi 内置 reporter 在 settle 时硬写 OSC 7501 `state=done`；子 agent 在 stdout 层
@@ -71,7 +71,7 @@ import { hasBusyActivity } from "./lib/activity.ts";
 import { errorMessage } from "./lib/errors.ts";
 import { ERROR_PREFIX, piHerdrAgentPrompt } from "./prompt/pi-herdr-agent.ts";
 import { AGENT_MESSAGE, agentMessageRenderer, type AgentMessageDetails } from "./lib/tui/agent-message.ts";
-import { createAgentJobRenderCall } from "./lib/tui/agent-job.ts";
+import { createAgentOpsRenderCall } from "./lib/tui/agent-ops.ts";
 import { createAgentLaunchRenderers } from "./lib/tui/agent-launch.ts";
 import {
 	agentTreeEntryRenderer,
@@ -110,11 +110,11 @@ const DEFAULT_DESTROY_TIME_S = 180;
 /** 空闲销毁的检查节拍（秒）：销毁最多迟到一拍。 */
 const DESTROY_TICK_S = 30;
 
-/** `stop` 先请对方自己退出，每次按键宽限这么多秒；不走再硬杀。 */
-const STOP_GRACE_S = 5;
+/** `kill` 先请对方自己退出，每次按键宽限这么多秒；不走再硬杀。 */
+const KILL_GRACE_S = 5;
 
-/** `stop` 等对方退出的轮询间隔。 */
-const STOP_POLL_MS = 250;
+/** `kill` 等对方退出的轮询间隔。 */
+const KILL_POLL_MS = 250;
 
 /** 等回信检查的节拍（毫秒）：事件订阅不可用 / 断线时才退回轮询。 */
 const REPLY_WATCH_MS = 10_000;
@@ -155,8 +155,8 @@ interface AgentParams {
 	destroy_time?: number;
 }
 
-interface AgentJobParams {
-	action: "list" | "send" | "stop";
+interface AgentOpsParams {
+	action: "list" | "send" | "kill";
 	id?: string;
 	message?: string;
 	type?: "task" | "reply";
@@ -172,7 +172,7 @@ interface SessionFacts {
 
 /** 结构化 details 只记动作与结果，方便 UI 与测试断言。 */
 interface AgentToolDetails {
-	action?: "start" | "resume" | "list" | "stop" | "send";
+	action?: "start" | "resume" | "list" | "kill" | "send";
 	id?: string;
 	name?: string;
 	error?: string;
@@ -187,8 +187,8 @@ export interface HerdrAgentOptions {
 	sessionDir?: string;
 	/** 空闲销毁的时钟（测试可替换）；默认 Date.now。 */
 	now?: () => number;
-	/** `stop` 每次按键的宽限（毫秒，测试可缩短）；默认 STOP_GRACE_S 秒。 */
-	stopGraceMs?: number;
+	/** `kill` 每次按键的宽限（毫秒，测试可缩短）；默认 KILL_GRACE_S 秒。 */
+	killGraceMs?: number;
 	/** 目标退出后等回信的宽限（毫秒，测试可设为 0）；默认 5 秒。 */
 	replyExitGraceMs?: number;
 	/** 空闲销毁的调度：每 ms 毫秒回调一次、返回取消函数；默认 setInterval。 */
@@ -246,8 +246,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	const destroyTime = parseDestroyTime(env[DESTROY_ENV]);
 	const now = options.now ?? (() => Date.now());
 	const schedule = options.schedule ?? defaultSchedule;
-	/** `stop` 每次按键后的宽限；测试可缩短。 */
-	const stopGraceMs = options.stopGraceMs ?? STOP_GRACE_S * 1000;
+	/** `kill` 每次按键后的宽限；测试可缩短。 */
+	const killGraceMs = options.killGraceMs ?? KILL_GRACE_S * 1000;
 	/** 目标退出后等回信的宽限；测试可设为 0。 */
 	const replyExitGraceMs = options.replyExitGraceMs ?? DEFAULT_REPLY_EXIT_GRACE_MS;
 
@@ -963,7 +963,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	// ─── 工具：agent ───
 
 	const agentLaunchRenderers = createAgentLaunchRenderers(resolveName);
-	const agentJobRenderCall = createAgentJobRenderCall(resolveName);
+	const agentOpsRenderCall = createAgentOpsRenderCall(resolveName);
 
 	const registerAgentTool = (): void => {
 		pi.registerTool({
@@ -1192,35 +1192,35 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		return { ok: true };
 	};
 
-	// ─── 工具：agent_job ───
+	// ─── 工具：agent_ops ───
 
-	const registerJobTool = (): void => {
+	const registerOpsTool = (): void => {
 		pi.registerTool({
-			name: "agent_job",
-			label: "Agent jobs",
-			description: piHerdrAgentPrompt.declarations.agentJob.description,
-			promptSnippet: piHerdrAgentPrompt.system.snippets.agentJob,
-			// 守则挂在 agent_job 上：它全深度都有，而 agent 在最深一层不注册。
-			promptGuidelines: [piHerdrAgentPrompt.system.guidelines.agentJob],
+			name: "agent_ops",
+			label: "Agent ops",
+			description: piHerdrAgentPrompt.declarations.agentOps.description,
+			promptSnippet: piHerdrAgentPrompt.system.snippets.agentOps,
+			// 守则挂在 agent_ops 上：它全深度都有，而 agent 在最深一层不注册。
+			promptGuidelines: [piHerdrAgentPrompt.system.guidelines.agentOps],
 			parameters: Type.Object({
-				action: StringEnum(["list", "send", "stop"] as const, {
-					description: piHerdrAgentPrompt.declarations.agentJob.parameters.action,
+				action: StringEnum(["list", "send", "kill"] as const, {
+					description: piHerdrAgentPrompt.declarations.agentOps.parameters.action,
 				}),
-				id: Type.Optional(Type.String({ description: piHerdrAgentPrompt.declarations.agentJob.parameters.id })),
+				id: Type.Optional(Type.String({ description: piHerdrAgentPrompt.declarations.agentOps.parameters.id })),
 				message: Type.Optional(
-					Type.String({ description: piHerdrAgentPrompt.declarations.agentJob.parameters.message }),
+					Type.String({ description: piHerdrAgentPrompt.declarations.agentOps.parameters.message }),
 				),
 				type: Type.Optional(
 					StringEnum(["task", "reply"] as const, {
-						description: piHerdrAgentPrompt.declarations.agentJob.parameters.type,
+						description: piHerdrAgentPrompt.declarations.agentOps.parameters.type,
 					}),
 				),
 			}),
 
-			renderCall: agentJobRenderCall,
+			renderCall: agentOpsRenderCall,
 
 			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-				const typed = params as AgentJobParams;
+				const typed = params as AgentOpsParams;
 				try {
 					switch (typed.action) {
 						case "list": {
@@ -1229,8 +1229,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 							const rows = buildRows(terminals, myId, self).filter((row) => row.relation !== "other");
 							return ok(formatRows(rows), { action: "list", agents: rows });
 						}
-						case "stop":
-							return await stopJob(typed);
+						case "kill":
+							return await killJob(typed);
 						case "send":
 							return await sendJob(typed, ctx);
 					}
@@ -1241,20 +1241,20 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		});
 	};
 
-	const stopJob = async (params: AgentJobParams) => {
-		if (!params.id) return fail(piHerdrAgentPrompt.results.errors.idRequired("stop"), "stop");
+	const killJob = async (params: AgentOpsParams) => {
+		if (!params.id) return fail(piHerdrAgentPrompt.results.errors.idRequired("kill"), "kill");
 		const terminals = await listTerminals();
 		const target = terminals.find((terminal) => agentIdOf(terminal) === params.id && terminal.state === "live");
-		if (!target) return fail(piHerdrAgentPrompt.results.errors.notRunning(params.id), "stop", params.id);
+		if (!target) return fail(piHerdrAgentPrompt.results.errors.notRunning(params.id), "kill", params.id);
 		if (target.address === self)
-			return fail(piHerdrAgentPrompt.results.errors.cannotActOnSelf("stop"), "stop", params.id);
+			return fail(piHerdrAgentPrompt.results.errors.cannotActOnSelf("kill"), "kill", params.id);
 		if (!isDescendant(target, terminals, self)) {
-			return fail(piHerdrAgentPrompt.results.errors.notDescendant(params.id), "stop", params.id);
+			return fail(piHerdrAgentPrompt.results.errors.notDescendant(params.id), "kill", params.id);
 		}
 		await requestQuit(target.address);
 		// 是我叫它停的：不要再补一条「它没回信」。
 		dropReplyEntry(params.id);
-		return ok(piHerdrAgentPrompt.results.stopped(params.id), { action: "stop", id: params.id });
+		return ok(piHerdrAgentPrompt.results.killed(params.id), { action: "kill", id: params.id });
 	};
 
 	/**
@@ -1272,7 +1272,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				break; // 旧 core 没有 terminal.keys：直接去硬杀。
 			}
 
-			const finished = await waitUntilGone(address, stopGraceMs / 1000);
+			const finished = await waitUntilGone(address, killGraceMs / 1000);
 			if (finished) return;
 			if (attempt === 2) break;
 		}
@@ -1332,7 +1332,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			} catch (error) {
 				if (error instanceof HcError && (error.kind === "not_found" || error.kind === "finished")) return true;
 			}
-			await new Promise((resolve) => setTimeout(resolve, STOP_POLL_MS));
+			await new Promise((resolve) => setTimeout(resolve, KILL_POLL_MS));
 		}
 		return false;
 	};
@@ -1341,7 +1341,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	 * 发一条消息。不检查对方状态：忙就由对方插进当前轮或排队，闲就起一轮。
 	 * 派活与回信走同一条路：回不回、回给谁，由收到消息的一方自己决定。
 	 */
-	const sendJob = async (params: AgentJobParams, ctx: ExtensionContext) => {
+	const sendJob = async (params: AgentOpsParams, ctx: ExtensionContext) => {
 		if (!params.id) return fail(piHerdrAgentPrompt.results.errors.idRequired("send"), "send");
 		if (!params.message?.trim()) return fail(piHerdrAgentPrompt.results.errors.messageRequired("send"), "send", params.id);
 		const target = await requireTarget(params.id);
@@ -1424,7 +1424,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// 深度 2（第三层）不再提供 agent：树深上限三层。
 	if (myDepth < MAX_DEPTH) registerAgentTool();
-	registerJobTool();
+	registerOpsTool();
 }
 
 // ─── 纯函数 ───

@@ -311,7 +311,7 @@ async function setup(
 		sessionDir?: string;
 		now?: () => number;
 		schedule?: (tick: () => void, ms: number) => () => void;
-		stopGraceMs?: number;
+		killGraceMs?: number;
 		replyExitGraceMs?: number;
 	} = {},
 ) {
@@ -328,7 +328,7 @@ async function setup(
 		sessionDir: options.sessionDir,
 		now: options.now,
 		schedule: options.schedule,
-		stopGraceMs: options.stopGraceMs,
+		killGraceMs: options.killGraceMs,
 		replyExitGraceMs: options.replyExitGraceMs,
 	});
 	return { pi, hc };
@@ -346,10 +346,10 @@ function noticeBodies(pi: FakePi): string[] {
 		.map((envelope) => String(envelope?.body ?? ""));
 }
 
-/** 走一次 `agent_job send`，记一笔「等它回信」。 */
+/** 走一次 `agent_ops send`，记一笔「等它回信」。 */
 async function sendTo(pi: FakePi, id: string, message = "hi"): Promise<void> {
 	await pi.tools
-		.get("agent_job")!
+		.get("agent_ops")!
 		.execute("call", { action: "send", id, message }, undefined, undefined, context());
 }
 
@@ -370,12 +370,12 @@ test("registers nothing outside an hc terminal", async () => {
 	assert.equal(pi.tools.size, 0);
 });
 
-test("root registers agent and agent_job; depth 2 registers only agent_job", async () => {
+test("root registers agent and agent_ops; depth 2 registers only agent_ops", async () => {
 	const root = await setup();
-	assert.deepEqual([...root.pi.tools.keys()].sort(), ["agent", "agent_job"]);
+	assert.deepEqual([...root.pi.tools.keys()].sort(), ["agent", "agent_ops"]);
 
 	const grandchild = await setup({ env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "2" } });
-	assert.deepEqual([...grandchild.pi.tools.keys()], ["agent_job"]);
+	assert.deepEqual([...grandchild.pi.tools.keys()], ["agent_ops"]);
 });
 
 test("agent tool exposes destroy_time and no longer the old parameter name", async () => {
@@ -385,10 +385,10 @@ test("agent tool exposes destroy_time and no longer the old parameter name", asy
 	assert.match(schema.properties.destroy_time.description ?? "", /^Seconds of idleness before the agent process is destroyed/);
 });
 
-test("守则挂在 agent_job 上（深度 2 也有），agent 不再带守则", async () => {
+test("守则挂在 agent_ops 上（深度 2 也有），agent 不再带守则", async () => {
 	const { pi } = await setup();
 	const agent = pi.tools.get("agent") as unknown as { promptGuidelines?: string[] };
-	const job = pi.tools.get("agent_job") as unknown as { promptGuidelines?: string[] };
+	const job = pi.tools.get("agent_ops") as unknown as { promptGuidelines?: string[] };
 	assert.equal(agent.promptGuidelines, undefined);
 	assert.deepEqual(job.promptGuidelines, [
 		"Never sleep, poll, or wait for an agent you started or messaged. " +
@@ -461,14 +461,14 @@ test("task messages carry the note; reply messages do not", async () => {
 			"    x",
 			"  </content>",
 			"  <note>",
-			'    Your output is not returned automatically. Use agent_job send with type="reply" to reply.',
+			'    Your output is not returned automatically. Use agent_ops send with type="reply" to reply.',
 			"  </note>",
 			"</agent_message>",
 		].join("\n"),
 	);
 
 	const reply = await pi.tools
-		.get("agent_job")!
+		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "done", type: "reply" }, undefined, undefined, context());
 	assert.match(toolResultText(reply), /^Sent to aaaa/);
 	const replyText = String(hc.callsOf("send")[1].params.text);
@@ -574,9 +574,9 @@ test("agent message card expands on left click, and ctrl+o overrides it", async 
 	assert.equal(bodyLines(render(false)), 4);
 });
 
-test("agent_job send renders the message under a bold header, collapsed when long", async () => {
+test("agent_ops send renders the message under a bold header, collapsed when long", async () => {
 	const { pi } = await setup();
-	const tool = pi.tools.get("agent_job")!;
+	const tool = pi.tools.get("agent_ops")!;
 	assert.ok(tool.renderCall);
 
 	const theme = { fg: (_token: string, text: string) => text, bold: (text: string) => text };
@@ -588,13 +588,13 @@ test("agent_job send renders the message under a bold header, collapsed when lon
 			.map((line) => line.trim());
 
 	const collapsed = render({ action: "send", id: "aaaa", message: body }, false);
-	assert.equal(collapsed[0], "agent_job send aaaa");
+	assert.equal(collapsed[0], "agent_ops send aaaa");
 	assert.equal(collapsed.filter((line) => /^line \d+$/.test(line)).length, 3);
 	assert.ok(collapsed.some((line) => line.includes("3 more lines")));
 
 	const expanded = render({ action: "send", id: "aaaa", message: body }, true);
 	assert.equal(expanded.filter((line) => /^line \d+$/.test(line)).length, 6);
-	assert.deepEqual(render({ action: "list" }, false), ["agent_job list"]);
+	assert.deepEqual(render({ action: "list" }, false), ["agent_ops list"]);
 });
 
 test("launch row shows the name and the result line adds the id", async () => {
@@ -625,22 +625,22 @@ test("launch row shows the name and the result line adds the id", async () => {
 	assert.deepEqual(result, ["reviewer (7f3a) · started"]);
 });
 
-test("agent_job header uses the cached display name", async () => {
+test("agent_ops header uses the cached display name", async () => {
 	const hc = new FakeHc();
 	hc.terminals = [terminal({ address: "t10", name: "kid", labels: { "pi.agent": "aaaa" }, parent: "t4m" })];
 	const { pi } = await setup({ hc });
 
 	// list 会刷新 id → name 缓存，之后 send 的头部就能带上名字。
-	await pi.tools.get("agent_job")!.execute("call", { action: "list" }, undefined, undefined, context());
+	await pi.tools.get("agent_ops")!.execute("call", { action: "list" }, undefined, undefined, context());
 
 	const theme = { fg: (_token: string, text: string) => text, bold: (text: string) => text };
 	const context2 = { expanded: false, keyHint: (_id: string, description: string) => `ctrl+o ${description}` };
 	const lines = pi
-		.tools.get("agent_job")!
+		.tools.get("agent_ops")!
 		.renderCall!({ action: "send", id: "aaaa", message: "hi" }, theme, context2)
 		.render(80)
 		.map((line) => line.trim());
-	assert.equal(lines[0], "agent_job send kid (aaaa)");
+	assert.equal(lines[0], "agent_ops send kid (aaaa)");
 });
 
 test("agent defaults model and thinking to the caller's", async () => {
@@ -681,7 +681,7 @@ test("agent reports why pi never became ready", async () => {
 	assert.equal(hc.callsOf("kill").length, 1);
 });
 
-// ─── agent_job ───
+// ─── agent_ops ───
 
 test("list shows relations, depth and orphans across the session", async () => {
 	const root = terminal({ address: "t4m", name: "root", labels: {} });
@@ -714,7 +714,7 @@ test("send never checks the target's status", async () => {
 	];
 	const { pi } = await setup({ hc });
 
-	const busy = await pi.tools.get("agent_job")!.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
+	const busy = await pi.tools.get("agent_ops")!.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
 	assert.match(toolResultText(busy), /^Sent to aaaa \(reviewer\)\.$/);
 	assert.equal(hc.callsOf("send").length, 1);
 
@@ -727,29 +727,29 @@ test("send never checks the target's status", async () => {
 	assert.match(String(send.text), /<note>/);
 });
 
-test("stop only reaches descendants, and asks first before killing", async () => {
+test("kill only reaches descendants, and asks first before killing", async () => {
 	const hc = new FakeHc();
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
 		terminal({ address: "t20", labels: { "pi.agent": "eeee" }, parent: null }),
 		terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
 	];
-	const { pi } = await setup({ hc, stopGraceMs: 20 });
+	const { pi } = await setup({ hc, killGraceMs: 20 });
 
-	const stranger = await pi.tools.get("agent_job")!.execute("call", { action: "stop", id: "eeee" }, undefined, undefined, context());
+	const stranger = await pi.tools.get("agent_ops")!.execute("call", { action: "kill", id: "eeee" }, undefined, undefined, context());
 	assert.match(toolResultText(stranger), /not your descendant/);
 	assert.equal(hc.callsOf("keys").length, 0);
 	assert.equal(hc.callsOf("kill").length, 0);
 
 	// 正常路径：先发 ctrl+d 请它自己退出，对方退出后不再硬杀。
-	const own = await pi.tools.get("agent_job")!.execute("call", { action: "stop", id: "aaaa" }, undefined, undefined, context());
-	assert.match(toolResultText(own), /^Stopped agent aaaa/);
+	const own = await pi.tools.get("agent_ops")!.execute("call", { action: "kill", id: "aaaa" }, undefined, undefined, context());
+	assert.match(toolResultText(own), /^Killed agent aaaa/);
 	assert.equal(hc.callsOf("keys")[0].params.terminal, "t10");
 	assert.deepEqual(hc.callsOf("keys")[0].params.keys, ["ctrl+d"]);
 	assert.equal(hc.callsOf("kill").length, 0);
 });
 
-test("stop falls back to a hard kill when the agent does not quit in time", async () => {
+test("kill falls back to a hard kill when the agent does not quit in time", async () => {
 	const hc = new FakeHc();
 	hc.terminals = [terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m" })];
 	// 按键无效：终端一直活着。
@@ -757,15 +757,15 @@ test("stop falls back to a hard kill when the agent does not quit in time", asyn
 		hc.record("keys", params);
 		return { status: "working", turn: 0 };
 	};
-	const { pi } = await setup({ hc, stopGraceMs: 1 });
+	const { pi } = await setup({ hc, killGraceMs: 1 });
 
-	const result = await pi.tools.get("agent_job")!.execute("call", { action: "stop", id: "aaaa" }, undefined, undefined, context());
-	assert.match(toolResultText(result), /^Stopped agent aaaa/);
+	const result = await pi.tools.get("agent_ops")!.execute("call", { action: "kill", id: "aaaa" }, undefined, undefined, context());
+	assert.match(toolResultText(result), /^Killed agent aaaa/);
 	assert.equal(hc.callsOf("keys").length, 2); // 中止一下 + 退出一下
 	assert.equal(hc.callsOf("kill")[0].params.terminal, "t10");
 });
 
-test("stop reports success when the terminal is already gone", async () => {
+test("kill reports success when the terminal is already gone", async () => {
 	const hc = new FakeHc();
 	hc.terminals = [terminal({ address: "t10", labels: { "pi.agent": "aaaa" }, parent: "t4m" })];
 	hc.keys = async () => {
@@ -774,9 +774,9 @@ test("stop reports success when the terminal is already gone", async () => {
 	hc.kill = async () => {
 		throw new HcError("not_found", "t10 was removed");
 	};
-	const { pi } = await setup({ hc, stopGraceMs: 1 });
-	const result = await pi.tools.get("agent_job")!.execute("call", { action: "stop", id: "aaaa" }, undefined, undefined, context());
-	assert.match(toolResultText(result), /^Stopped agent aaaa/);
+	const { pi } = await setup({ hc, killGraceMs: 1 });
+	const result = await pi.tools.get("agent_ops")!.execute("call", { action: "kill", id: "aaaa" }, undefined, undefined, context());
+	assert.match(toolResultText(result), /^Killed agent aaaa/);
 });
 
 test("list hides anything outside self, parent, children and siblings", async () => {
@@ -794,7 +794,7 @@ test("list hides anything outside self, parent, children and siblings", async ()
 		env: { HC_TERMINAL_ID: "t10", PI_AGENT_ID: "aaaa", PI_AGENT_DEPTH: "1" },
 	});
 
-	const result = await pi.tools.get("agent_job")!.execute("call", { action: "list" }, undefined, undefined, context());
+	const result = await pi.tools.get("agent_ops")!.execute("call", { action: "list" }, undefined, undefined, context());
 	const rows = result.details.agents as AgentRow[];
 	assert.deepEqual(rows.map((row) => row.id).sort(), ["aaaa", "bbbb", "cccc", "t4m"]);
 	// 孙辈与别的树都不可见。
@@ -891,7 +891,7 @@ test("settling never messages anyone on its own: replies only happen through sen
 	assert.equal(hc.callsOf("send").length, 0);
 
 	const result = await pi.tools
-		.get("agent_job")!
+		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "the answer" }, undefined, undefined, context());
 	assert.match(toolResultText(result), /^Sent to aaaa/);
 
@@ -913,7 +913,7 @@ test("an ask without a reply is reported once the target's whole subtree is gone
 	const { pi } = await setup({ hc, schedule: scheduler.schedule });
 
 	await pi.tools
-		.get("agent_job")!
+		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
 	assert.equal(scheduler.ticks.length, 1);
 
@@ -947,7 +947,7 @@ test("a reply cancels the pending death notice", async () => {
 	const { pi } = await setup({ hc, schedule: scheduler.schedule });
 
 	await pi.tools
-		.get("agent_job")!
+		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
 	await pi.emit("input", {
 		type: "input",
@@ -970,7 +970,7 @@ test("a task from the target does not clear the pending ask", async () => {
 	const { pi } = await setup({ hc, schedule: scheduler.schedule });
 
 	await pi.tools
-		.get("agent_job")!
+		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
 	// 对方发来的是新活，不是对我那条的回答：账不销。
 	await pi.emit("input", {
@@ -997,7 +997,7 @@ test("each send needs its own reply before the ledger is clear", async () => {
 
 	const send = async (): Promise<void> => {
 		await pi.tools
-			.get("agent_job")!
+			.get("agent_ops")!
 			.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
 	};
 	await send();
@@ -1096,7 +1096,7 @@ test("a reply does not start a ledger: nobody owes an answer to it", async () =>
 	hc.terminals = withChild({ app: "pi", state: "working" });
 	const { pi } = await setup({ hc });
 	await pi.tools
-		.get("agent_job")!
+		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "done", type: "reply" }, undefined, undefined, context());
 	await new Promise((resolve) => setImmediate(resolve));
 
@@ -1168,17 +1168,17 @@ test("without event support, polling still reports a stop exactly once", async (
 	assert.deepEqual(noticeBodies(pi), ["It stopped without replying."]);
 });
 
-test("stopping an awaited target on purpose is not reported", async () => {
+test("killing an awaited target on purpose is not reported", async () => {
 	const hc = new FakeHc();
 	hc.terminals = withChild();
 	const scheduler = manualSchedule();
-	const { pi } = await setup({ hc, schedule: scheduler.schedule, stopGraceMs: 20 });
+	const { pi } = await setup({ hc, schedule: scheduler.schedule, killGraceMs: 20 });
 	await sendTo(pi, "aaaa");
 
 	const result = await pi.tools
-		.get("agent_job")!
-		.execute("call", { action: "stop", id: "aaaa" }, undefined, undefined, context());
-	assert.match(toolResultText(result), /^Stopped agent aaaa/);
+		.get("agent_ops")!
+		.execute("call", { action: "kill", id: "aaaa" }, undefined, undefined, context());
+	assert.match(toolResultText(result), /^Killed agent aaaa/);
 
 	for (const tick of scheduler.ticks.splice(0)) await tickOnce(tick);
 	assert.deepEqual(noticeBodies(pi), []);
@@ -1269,7 +1269,7 @@ test("with events, an exited ask is reported without polling", async () => {
 	const { pi } = await setup({ hc, schedule: scheduler.schedule, replyExitGraceMs: 0 });
 
 	await pi.tools
-		.get("agent_job")!
+		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
 	await new Promise((resolve) => setImmediate(resolve));
 
@@ -1307,7 +1307,7 @@ test("with events, a reply closes the pending watch and cancels the death notice
 	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
 
 	await pi.tools
-		.get("agent_job")!
+		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
 	await new Promise((resolve) => setImmediate(resolve));
 
@@ -1336,7 +1336,7 @@ test("with events, a reply closes the pending watch and cancels the death notice
 	assert.equal(notices.length, 0);
 });
 
-test("with events, stop waits for the exit event instead of polling terminal.get", async () => {
+test("with events, kill waits for the exit event instead of polling terminal.get", async () => {
 	const hc = new FakeHc({ events: true });
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
@@ -1345,8 +1345,8 @@ test("with events, stop waits for the exit event instead of polling terminal.get
 	const { pi } = await setup({ hc });
 
 	const result = await pi.tools
-		.get("agent_job")!
-		.execute("call", { action: "stop", id: "aaaa" }, undefined, undefined, context());
+		.get("agent_ops")!
+		.execute("call", { action: "kill", id: "aaaa" }, undefined, undefined, context());
 	assert.ok(toolResultText(result).length > 0);
 	assert.equal(hc.callsOf("keys").length, 1);
 	assert.equal(hc.callsOf("kill").length, 0);
@@ -1366,15 +1366,15 @@ test("a target already missing at subscribe time still resolves the stop wait", 
 	const { pi } = await setup({ hc });
 
 	const result = await pi.tools
-		.get("agent_job")!
-		.execute("call", { action: "stop", id: "aaaa" }, undefined, undefined, context());
+		.get("agent_ops")!
+		.execute("call", { action: "kill", id: "aaaa" }, undefined, undefined, context());
 	assert.ok(toolResultText(result).length > 0);
 	assert.equal(hc.callsOf("keys").length, 1);
 	assert.equal(hc.callsOf("kill").length, 0);
 	assert.equal(hc.callsOf("get").length, 0);
 });
 
-test("without event support, stop falls back to polling", async () => {
+test("without event support, kill falls back to polling", async () => {
 	const hc = new FakeHc();
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
@@ -1386,8 +1386,8 @@ test("without event support, stop falls back to polling", async () => {
 	const { pi } = await setup({ hc });
 
 	const result = await pi.tools
-		.get("agent_job")!
-		.execute("call", { action: "stop", id: "aaaa" }, undefined, undefined, context());
+		.get("agent_ops")!
+		.execute("call", { action: "kill", id: "aaaa" }, undefined, undefined, context());
 	assert.ok(toolResultText(result).length > 0);
 	assert.equal(hc.callsOf("keys").length, 1);
 	assert.equal(hc.callsOf("kill").length, 0);
@@ -1625,7 +1625,7 @@ test("envelope round-trips and rejects foreign text", () => {
 			"    there",
 			"  </content>",
 			"  <note>",
-			'    Your output is not returned automatically. Use agent_job send with type="reply" to reply.',
+			'    Your output is not returned automatically. Use agent_ops send with type="reply" to reply.',
 			"  </note>",
 			"</agent_message>",
 		].join("\n"),
