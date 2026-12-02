@@ -11,8 +11,8 @@
  * 会话切换与退出时清空 widget：widget 由扩展自己持有，不清就会把上一个会话的进展
  * 带到新会话。没有 UI 的模式（print）只返回确认，不写 widget。
  *
- * pi-herdr-agent 拉起的子 agent（注入 PI_AGENT_ID）不注册任何东西：它有自己的终端，
- * 但用户看的是父 agent 的 transcript。
+ * pi-herdr-agent 拉起的子 agent 照常注册：它有自己的终端，进展行显示在它自己的
+ * widget 里，记录写进它自己的会话。
  *
  * settings.json 配置（改后 `/reload` 生效）：
  *   - `enabled`：功能总开关，默认 true；false 时工具、命令、事件全不注册。
@@ -21,7 +21,6 @@
 
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { inSubAgentProcess } from "./lib/herdr.ts";
 import { renderProgressCall, renderProgressResult } from "./lib/tui/progress.ts";
 import {
 	PROGRESS_INFO_ENTRY,
@@ -161,8 +160,8 @@ export default function progressExtension(pi: ExtensionAPI): void {
 		initialized = true;
 
 		const settings = readExtensionSettings<PiProgressSettings>(pi, SETTINGS_KEY);
-		// 总开关关闭，或 herdr-agent 拉起的子 agent：工具、命令、事件都不挂。
-		if (settings.enabled === false || inSubAgentProcess()) return;
+		// 总开关关闭：工具、命令、事件都不挂。
+		if (settings.enabled === false) return;
 		active = true;
 		const maxLines = normalizeMaxLines(settings.maxLines);
 

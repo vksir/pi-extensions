@@ -74,7 +74,7 @@ async function setup(
 	subAgent = false,
 	settings: Record<string, unknown> = {},
 ): Promise<Setup> {
-	// 导入时判角色：根代理没有 PI_AGENT_ID，子代理由 herdr-agent 注入。
+	// 子代理身份由 herdr-agent 注入 PI_AGENT_ID；无论有没有它，注册都该一样。
 	const previousAgentId = process.env.PI_AGENT_ID;
 	if (subAgent) process.env.PI_AGENT_ID = "a1b2c3";
 	else delete process.env.PI_AGENT_ID;
@@ -145,13 +145,11 @@ async function report(tool: ToolDefinition, ctx: FakeCtx, text: string): Promise
 
 // ─── 角色与注册 ───
 
-test("herdr-agent 拉起的子代理不注册工具与命令", async () => {
-	const { tools, commands, fire, widgets } = await setup(true, true);
+test("herdr-agent 拉起的子代理同样注册工具与命令", async () => {
+	const { tools, commands } = await setup(true, true);
 
-	assert.equal(tools.size, 0);
-	assert.equal(commands.size, 0);
-	fire("agent_start");
-	assert.deepEqual(widgets, []);
+	assert.deepEqual([...tools.keys()], ["progress"]);
+	assert.deepEqual([...commands.keys()], ["progress"]);
 });
 
 test("根代理没有 PI_AGENT_ID 时照常注册", async () => {

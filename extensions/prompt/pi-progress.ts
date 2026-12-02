@@ -32,7 +32,7 @@ export const piProgressPrompt = {
 		guidelines: {
 			// 常驻·系统提示词。何时调用、何时不调用；工具名必须出现（守则平铺进 rules 段，没有前缀）。
 			progress:
-				"Use progress whenever you shift to a new sub-goal, change strategy, or hit a blocker during multi-step tasks. Do not call it for routine retries, polling, or consecutive actions under the same sub-goal.",
+				"ALWAYS use progress to state your current sub-goal before starting a new group of actions, switching strategy, or hitting a blocker during multi-step tasks.",
 		},
 	},
 
