@@ -32,7 +32,7 @@ export const piProgressPrompt = {
 		guidelines: {
 			// 常驻·系统提示词。何时调用、何时不调用；工具名必须出现（守则平铺进 rules 段，没有前缀）。
 			progress:
-				"Use progress to share your current goal and status whenever starting a new phase, changing strategy, or encountering a blocker during multi-step tasks.",
+				"Use progress to report your current goal and status whenever starting a new phase, changing strategy, or encountering a blocker during multi-step tasks.",
 		},
 	},
 
