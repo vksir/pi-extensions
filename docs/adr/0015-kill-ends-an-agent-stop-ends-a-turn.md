@@ -4,7 +4,7 @@
 
 ## 背景
 
-`agent_job` 的第三个动作曾经叫 `kill`，`agent-messaging-redesign` 那轮改成了 `stop`（`.scratch/pi-herdr-agent/agent-messaging-redesign.md` 的待办里还留着 `kill` → `stop`）。改名之后 `stop` 一词承担了三件事：
+`agent_job` 的第三个动作曾经叫 `kill`，`agent-messaging-redesign` 那轮改成了 `stop`（历史设计，已被后续 ADR 取代）。改名之后 `stop` 一词承担了三件事：
 
 | 出现的对方 | 实际含义 |
 |---|---|

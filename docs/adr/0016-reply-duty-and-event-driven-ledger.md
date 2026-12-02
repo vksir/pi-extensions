@@ -37,4 +37,4 @@ ADR-0014 把台账按消息计数：出站一条 +1，入站 `reply` 一条 −1
 - 没有 `events.subscribe` 的旧 core 不再有「没回信」提醒；`reply` / `notice` 仍能销账。
 - B 的账本只在进程内存里；`/reload`、`/new` 丢失，与 A 对等，不做持久化。
 - B 的提醒文案（`agent_before_settle`）与放弃通知是模型可见的，改动需过 `docs/prompt-review.md`。
-- 设计细节与测试清单见 `.scratch/pi-herdr-agent/reply-ledger-redesign.md`。
+- 设计细节与测试清单见 [agent-reply-ledger](../design/agent-reply-ledger.md)。
