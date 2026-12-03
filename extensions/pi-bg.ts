@@ -7,10 +7,10 @@
  *   bg_ops {action: list | show | kill, id?}           查看 / 终止
  *   /bg [all | show <id> | kill <id>]               人工入口，0 常驻
  *
- * 任务 id 在一切文本里都写成 `bg_ops <id>`（`jobRef`）：裸 8 位十六进制 id 与子 Agent 的
+ * 任务 id 在一切文本里都写成 `bg_job <id>`（`jobRef`）：裸 8 位十六进制 id 与子 Agent 的
  * id 同形，模型会误调 `get_subagent_result`。模型可见文案统一在 `extensions/prompt/pi-bg.ts`；
- * 两条跨调用的守则都挂在 `bg_ops` 上——守则平铺进 rules 段本来就不分工具，而所有后台任务
- * （含转后台的）在文案里都叫 `bg_ops`，挂一处就盖全。
+ * 两条跨调用的守则都挂在 `bg_ops` 上——守则平铺进 rules 段本来就不分工具，而工具叫 `bg_ops`、
+ * 任务本体叫 bg job（引用写作 `bg_job <id>`），挂一处就盖全。
  *
  * 两个后台工具都是**薄壳**，执行一律委托内置实现（ADR-0006）：
  *   - bash_bg 走 `ctx.executeTool("bash", ...)`；
@@ -621,7 +621,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			description: piBgPrompt.declarations.bgOps.description,
 			promptSnippet: piBgPrompt.system.snippets.bgOps,
 			// 两条守则集中在这里：一条管「长活先转后台」（按可用后端点名），
-			// 一条管「转后台后不许原地等」（bash_bg / codemode_bg / 晋升在文案里统称 bg_ops）。
+			// 一条管「转后台后不许原地等」（bash_bg / codemode_bg / 晋升出来的任务都叫 bg job）。
 			promptGuidelines: [
 				piBgPrompt.system.guidelines.backgroundTools(
 					bash !== undefined,
@@ -851,7 +851,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					const picked = running[labels.indexOf(chosen)];
 					if (!picked) return;
 					kill(picked, "killed");
-					notice([{ text: `✓ bg_ops ${picked.id} killed.`, tone: "success" }]);
+					notice([{ text: `✓ bg_job ${picked.id} killed.`, tone: "success" }]);
 					return;
 				}
 
@@ -861,11 +861,11 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 					return;
 				}
 				if (job.status !== "running") {
-					notice([{ text: `bg_ops ${job.id} already finished (${statusText(job)}).`, tone: "warning" }]);
+					notice([{ text: `bg_job ${job.id} already finished (${statusText(job)}).`, tone: "warning" }]);
 					return;
 				}
 				kill(job, "killed");
-				notice([{ text: `✓ bg_ops ${job.id} killed.`, tone: "success" }]);
+				notice([{ text: `✓ bg_job ${job.id} killed.`, tone: "success" }]);
 				return;
 			}
 

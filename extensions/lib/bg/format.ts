@@ -36,11 +36,12 @@ export function budgetText(seconds: number): string {
 }
 
 /**
- * 任务在文本里的正式称呼：**永远**带 `bg_ops` 前缀。
+ * 任务在文本里的正式称呼：**永远**带 `bg_job` 前缀。
  * 裸 8 位十六进制 id 与子 Agent 的 id 同形，模型会误调 `get_subagent_result`。
+ * `bg_ops` 是工具名；任务本体叫 bg job，引用写作 `bg_job <id>`。
  */
 export function jobRef(job: BgJob): string {
-	return `bg_ops ${job.id}`;
+	return `bg_job ${job.id}`;
 }
 
 /** 状态行拆出的原始片段：状态词、退出码（若有）、耗时（若有）。 */
@@ -96,7 +97,7 @@ export function splitDelivery(content: string): { head: string; body: string } {
 	return { head: content.slice(0, index), body: content.slice(index + 2) };
 }
 
-/** 表格型的一行：`bg_ops <id> — bash_bg · running · 3.2s · npm test`。来源用来源标签，不用 kind。 */
+/** 表格型的一行：`bg_job <id> — bash_bg · running · 3.2s · npm test`。来源用来源标签，不用 kind。 */
 export function listRow(job: BgJob): string {
 	return piBgPrompt.results.listRow(jobRef(job), originLabel(job), statusText(job), job.label);
 }

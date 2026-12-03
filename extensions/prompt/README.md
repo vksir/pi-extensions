@@ -60,11 +60,11 @@ export const piBgPrompt = {
 - **`promptGuidelines` 只对声明给模型的工具生效**：`prepareLoadout` 隐藏工具即消失，不需要额外条件判断。
 - **覆盖同名内置工具时**，`promptGuidelines` / `promptSnippet` / `description` / `outputSchema` 必须继承内置那份，否则等于静默删掉 pi 自己的规则（例如 bash 的 `You can inspect PI_* environment variables…`）。
 - 判断依据是**调用频次**：低频工具的规则放返回文本（每次调用付一次）；高频工具的规则放 `promptGuidelines`（每请求付一次，但不重复长文）。
-- **pi-bg 的守则统一挂 `bg_ops`**：守则平铺进 rules 段，不按工具分组，而文案里所有后台任务（含转后台的）都叫 `bg_ops`，挂一处就能盖全，不要拆回 `bash_bg` / `codemode_bg`。后端只有一个可用时由 `backgroundTools()` 自动收窄工具名。
+- **pi-bg 的守则统一挂 `bg_ops`**：守则平铺进 rules 段，不按工具分组；工具名是 `bg_ops`，任务本体在文案里叫 bg job，任务引用写作 `bg_job <id>`。挂一处就能盖全，不要拆回 `bash_bg` / `codemode_bg`。后端只有一个可用时由 `backgroundTools()` 自动收窄工具名。
 
 ## 文案规范
 
-1. **大小写**：工具返回以实体名小写开头（`bg_ops <id>`、`bash`、`codemode`、`agent_ops`），其后句子正常大写。没有以普通单词开头的工具返回。
+1. **大小写**：工具返回以实体名小写开头（`bg_job <id>`、`bg_ops list`、`bash`、`codemode`、`agent_ops`），其后句子正常大写。没有以普通单词开头的工具返回。
 2. **标点**：句子之间只用 `.`，不用 `;` 和 `—`；`,` 只用于同句补充，`:` 只用于列举。
 3. **`·` 与 `—` 只出现在表格型文本里**（列表行、完成消息头行、`show` 的字段块），散文里不用。
 4. **重点在第一句**，细节在后。

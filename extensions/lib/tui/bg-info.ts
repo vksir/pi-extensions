@@ -4,7 +4,7 @@
  * 展示位置：敲 `/bg` 后在对话流里追加的一整块卡片，与工具结果同级；不进模型上下文。
  * 效果（1 个在跑、1 个已完成）：
  *
- *   bg_ops · 1 running · 1 finished
+ *   bg_job · 1 running · 1 finished
  *
  *   ● 3706cd52  bash  running 2m18s
  *     cd /d/Workspace/sts2-rl-agent && pwsh -NoProfile
@@ -22,7 +22,7 @@
  *
  *   + 3 more finished · /bg all
  *
- * 颜色：`bg_ops` 用 toolTitle 加粗，id 用 muted，种类与计数用 dim；状态符号与状态词按状态上色
+ * 颜色：`bg_job` 用 toolTitle 加粗，id 用 muted，种类与计数用 dim；状态符号与状态词按状态上色
  * （running → accent，done → success，failed → error，killed → warning），命令正文 muted。
  *
  * 同一 entry 也承载 `/bg` 的零散提示行（`lines`，缺 id、已终止之类），那时退回单行 Box 排版。
@@ -30,7 +30,7 @@
  * `/bg show <id>` 走第三种排版（`detail`）：头块（id / 命令 / 全文路径）照原样画，正文与 builtin bash
  * 工具结果一样只留最后 5 个视觉行，展开（ctrl+o）显示全文：
  *
- *   bg_ops 8f21c0aa — bash_bg · done · exit 0 · 12.4s
+ *   bg_job 8f21c0aa — bash_bg · done · exit 0 · 12.4s
  *   command: seq 1 120
  *
  *   ... (115 earlier lines, ctrl+o to expand)
@@ -157,9 +157,9 @@ export function visibleJobs(
 	return { visible: [...running, ...shown], hidden: finished.length - shown.length };
 }
 
-/** 头行：`bg_ops · 1 running · 0 finished`；空表退回 `bg_ops · no jobs`。 */
+/** 头行：`bg_job · 1 running · 0 finished`；空表退回 `bg_job · no jobs`。 */
 function summaryLine(jobs: readonly BgInfoJob[], theme: Theme): string {
-	const title = theme.fg("toolTitle", theme.bold("bg_ops"));
+	const title = theme.fg("toolTitle", theme.bold("bg_job"));
 	if (jobs.length === 0) return `${title}${theme.fg("dim", " · no jobs")}`;
 	const running = jobs.filter((job) => job.status === "running").length;
 	const finished = jobs.length - running;

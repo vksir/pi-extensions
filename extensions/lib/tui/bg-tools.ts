@@ -5,13 +5,13 @@
  * 效果（折叠）：
  *
  *   bash_bg seq 1 120
- *   bg_ops fdbe6e2a started in background
+ *   bg_job fdbe6e2a started in background
  *
  *   bash_bg sleep 3600        （service: true）
- *   bg_ops 513c2299 started in background (service)
+ *   bg_job 513c2299 started in background (service)
  *
  *   bg_ops show fdbe6e2a
- *   bg_ops fdbe6e2a — bash_bg · done · exit 0 · 0.0s
+ *   bg_job fdbe6e2a — bash_bg · done · exit 0 · 0.0s
  *   command: seq 1 120
  *
  *   ... (1 earlier line, ctrl+o to expand)
@@ -83,7 +83,7 @@ export function backgroundResultRenderer(
 	if (!job) return new Text(theme.fg("muted", text), 0, 0);
 	const suffix = job.service ? ` ${theme.fg("muted", "(service)")}` : "";
 	return new Text(
-		`${theme.fg("accent", `bg_ops ${job.id}`)} ${theme.fg("muted", "started in background")}${suffix}`,
+		`${theme.fg("accent", `bg_job ${job.id}`)} ${theme.fg("muted", "started in background")}${suffix}`,
 		0,
 		0,
 	);
@@ -125,7 +125,7 @@ export const bgOpsResultRenderer: NonNullable<ToolRenderers["renderResult"]> = (
 		const head = theme.fg("muted", `${details.jobs!.length} background job(s):`);
 		const rows = shown.map(
 			(job) =>
-				`${theme.fg("accent", `bg_ops ${job.id}`)} ${theme.fg("muted", originLabel(job))} ${theme.fg("dim", job.text)} ${theme.fg("muted", truncate(job.label, 40))}`,
+				`${theme.fg("accent", `bg_job ${job.id}`)} ${theme.fg("muted", originLabel(job))} ${theme.fg("dim", job.text)} ${theme.fg("muted", truncate(job.label, 40))}`,
 		);
 		const more =
 			details.jobs!.length > shown.length
@@ -206,7 +206,7 @@ export function promotingRenderResult(
  * 分不出是刚起还是被接走的。不写耗时：上一行的渲染已经带了时间，再标一遍是废话。
  */
 function promotedMarker(theme: Theme, id: string): string {
-	return `${theme.fg("muted", "→ ")}${theme.fg("accent", `bg_ops ${id}`)}${theme.fg("muted", " promoted")}`;
+	return `${theme.fg("muted", "→ ")}${theme.fg("accent", `bg_job ${id}`)}${theme.fg("muted", " promoted")}`;
 }
 
 /**

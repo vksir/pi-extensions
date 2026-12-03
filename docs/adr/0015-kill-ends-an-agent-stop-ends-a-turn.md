@@ -27,10 +27,11 @@
 - **把通知改成 `It finished its turn without replying.`，动作留 `stop`**：也能分开，但 `stop` 仍然是「我结束了它」这个含义，而 `stopped` 仍然是「它这一轮停了」；句子长了 11 个字符，歧义只从词级挪到了句级。
 - **动作叫 `terminate` / `end`**：与 `hc kill`、`/bg kill`、`bg_ops kill` 三处已有的叫法不一致，模型要在两套词之间做映射。`kill` 本来就是这套系统里「结束一个终端」的词。
 - **给动作加 `force` 参数区分「请它退出」与「硬杀」**：手法是实现细节，宽限期只有 5 秒；暴露成参数只会让模型多一个没用过的旋钮。
-- **保留 `agent_job` / `bg_job` 名字**：`job` 在 `pi-cron` 里指的是「用户排定的一段 prompt」，`bg_ops` 里指的是「后台任务」，两个领域同名不同义，`ops` 至少不再暗示对象。
+- **保留 `agent_job` / `bg_job` 工具名**：`job` 在 `pi-cron` 里指的是「用户排定的一段 prompt」，旧 `bg_job` 工具名里指的是「后台任务」，两个领域同名不同义，所以工具名改用 `ops`。任务本体仍叫 bg job，引用写作 `bg_job <id>`。
 
 ## 后果
 
-- 旧名不兼容：`action: "stop"` 现在不在枚举里，会直接被 schema 拒绝；`agent_job` / `bg_job` 两个工具名消失。只有本仓库自己的提示词与文档引用它们，没有外部契约。
+- 旧名不兼容：`action: "stop"` 现在不在枚举里，会直接被 schema 拒绝；`agent_job` / `bg_job` 两个工具名消失。只有本仓库自己的提示词与文档引用它们，没有外部契约。任务引用仍写作 `bg_job <id>`，那是任务前缀，不是工具名。
+- 工具名收口不等于任务改名：后台任务本体仍叫 bg job，引用写作 `bg_job <id>`；`bg_ops` 只表示工具本身。
 - 常驻体积不变：`stop` → `kill`、`agent_job` → `agent_ops`、`bg_job` → `bg_ops` 都是同长度替换。
 - 「等回信」的两种结局现在各有专名（`exited` / `stopped`），`blocked` / `error` 另有通知，四条路径在文案层不再互相借用动词。

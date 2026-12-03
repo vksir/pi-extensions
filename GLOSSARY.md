@@ -175,8 +175,12 @@ _Avoid_: 自动会话名、AI 标题、tab title
 ### 后台任务（pi-bg）
 
 **后台任务 (bg job)**：
-立刻把控制权交还模型、自身继续执行的一次命令或脚本，拥有一个 8 位十六进制的任务 id。两种来源：由 `bash_bg` / `codemode_bg` 直接启动，或由前台调用到点转后台（见「转后台」）。id 在文本与工具参数之外一律写作 `bg_ops <id>`，不单独出现（避免与子 Agent 的 id 混淆）。
-_Avoid_: 异步任务、后台进程、job、subprocess
+立刻把控制权交还模型、自身继续执行的一次命令或脚本，拥有一个 8 位十六进制的任务 id。两种来源：由 `bash_bg` / `codemode_bg` 直接启动，或由前台调用到点转后台（见「转后台」）。id 在文本与工具参数之外一律写作 `bg_job <id>`，不单独出现（避免与子 Agent 的 id 混淆）。
+_Avoid_: 异步任务、后台进程、subprocess
+
+**bg_ops（工具）**：
+查看与终止后台任务的工具，名字只指工具本身（`bg_ops list` / `show` / `kill`）。任务本体叫 bg job，引用写作 `bg_job <id>`；不要把任务叫成 “a bg_ops”。
+_Avoid_: 把 bg_ops 当任务名
 
 **结果回传 (bg delivery)**：
 后台任务结束时把输出作为 `pi-bg` 自定义消息投递给会话的动作；投递点是当前 turn 的工具跑完、下一次 LLM 调用之前，agent 空闲时立刻起一轮。被 `bg_ops kill` 终止的任务不回传。

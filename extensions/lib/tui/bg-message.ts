@@ -4,7 +4,7 @@
  * 展示位置：后台任务结束时投递的 `pi-bg` 消息，与工具结果同级。
  * 效果（折叠，输出 120 行）：
  *
- *   bg_ops fdbe6e2a · bash_bg · seq 1 120 — done · exit 0 · 0.0s
+ *   bg_job fdbe6e2a · bash_bg · seq 1 120 — done · exit 0 · 0.0s
  *
  *   ... (115 earlier lines, ctrl+o to expand)
  *   116
@@ -18,7 +18,7 @@
  * 只留最后 5 个视觉行（按终端宽度折行后的行），折叠提示写明被藏起来的行数。
  * 正文末尾的截断脚注由 `stripTruncationFooter` 摘掉，全文路径改用 warning 色单独一行。
  *
- * 颜色：`bg_ops` 用 `toolTitle` 加粗；id / 种类 / 标签用 muted 或 dim；状态按结果上色
+ * 颜色：`bg_job` 用 `toolTitle` 加粗；id / 种类 / 标签用 muted 或 dim；状态按结果上色
  * （done → success，failed → error，其余 → warning）；正文 muted；截断警告 warning。
  */
 
@@ -60,7 +60,7 @@ export const bgMessageRenderer: MessageRenderer<BgMessageDetails> = (message, op
 	// 头行由 details 重排：正文里的头行只给模型看，TUI 不重复渲染状态。
 	// 来源标签与完成消息正文共用 originLabel，转后台的任务不会显示成 bash_bg。
 	const headline = details
-		? `${theme.fg("toolTitle", theme.bold("bg_ops"))} ${theme.fg("muted", details.id)}` +
+		? `${theme.fg("toolTitle", theme.bold("bg_job"))} ${theme.fg("muted", details.id)}` +
 			theme.fg("dim", ` · ${originLabel({ kind: details.kind, origin: details.origin ?? "start" })} · ${details.label}`) +
 			theme.fg(tone, ` — ${details.text}`)
 		: theme.fg(tone, head);
