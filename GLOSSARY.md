@@ -4,6 +4,16 @@
 
 ## Language
 
+### 扩展设置（pi-extension-setting）
+
+**扩展设置 (extension setting)**：
+settings.json 里的 `extensionSetting.<扩展名>` 段，键名与扩展文件名一致（如 `pi-bg`、`pi-skill-visibility`）。每个扩展都有 `enabled` 总开关，其余键由各扩展自己解释；`/extension-setting` 是唯一修改入口（交互式菜单）。旧顶层键仍可读，但新配置只写这里。
+_Avoid_: 插件配置、extensions 配置
+
+**总开关 (enabled)**：
+扩展设置里的 `enabled` 键，默认 `true`；显式 `false` 时该扩展在加载阶段就不注册工具、命令与事件。改后 `/reload` 生效。
+_Avoid_: disable、开关变量
+
 ### Token 用量（pi-token-stats）
 
 **输出速率 (Output Rate)**：
@@ -159,7 +169,7 @@ _Avoid_: 重命名窗口、title rename
 _Avoid_: 标题、title、自定义名
 
 **自动标签名 (auto tab name)**：
-herdr app 下由短标题模型给新会话的 tab 起的名字：新建会话的第一条人类消息 → 2-4 词的短标题，只用于显示。**默认关闭**（`settings.json` 的 `pi-title.autoName` 要显式设 `true`）。按 20 列（中文 ≤ 10 字 / 英文 ≤ 20 字符）硬截，因为 herdr 的 tab 条与侧边栏装不下更长的名字。不写会话名、不进 `/resume` 列表；一个会话只尝试一次（内部最多 3 次、0/1/3s 退避），已有对话的会话（resume、`--fork`）不回溯命名，子 agent 不参与，会话名被清空后 tab 回序号且不再补（见 ADR-0012）。
+herdr app 下由短标题模型给新会话的 tab 起的名字：新建会话的第一条人类消息 → 2-4 词的短标题，只用于显示。**默认关闭**（`settings.json` 的 `extensionSetting.pi-title.autoName` 要显式设 `true`）。按 20 列（中文 ≤ 10 字 / 英文 ≤ 20 字符）硬截，因为 herdr 的 tab 条与侧边栏装不下更长的名字。不写会话名、不进 `/resume` 列表；一个会话只尝试一次（内部最多 3 次、0/1/3s 退避），已有对话的会话（resume、`--fork`）不回溯命名，子 agent 不参与，会话名被清空后 tab 回序号且不再补（见 ADR-0012）。
 _Avoid_: 自动会话名、AI 标题、tab title
 
 ### 后台任务（pi-bg）
@@ -185,7 +195,7 @@ _Avoid_: 包装、转发、代理、wrap
 _Avoid_: 升级、转化、detach、backgrounding、超时
 
 **等待预算 (foreground budget)**：
-`pi-bg.promoteAfterSeconds` 的值，前台 `bash` / `codemode` 一次调用允许阻塞的最长时间；`<= 0` 表示关闭，此时连覆盖版都不注册。
+`extensionSetting.pi-bg.promoteAfterSeconds` 的值，前台 `bash` / `codemode` 一次调用允许阻塞的最长时间；`<= 0` 表示关闭，此时连覆盖版都不注册。
 _Avoid_: 超时、timeout、上限、limit
 
 **存续域 (lifetime)**：

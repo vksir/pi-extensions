@@ -19,27 +19,24 @@ import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createActivityView } from "./lib/activity.ts";
 import { inHerdrEnv } from "./lib/herdr.ts";
-import { readExtensionSettings } from "./lib/settings.ts";
+import { isExtensionEnabled, readExtensionSettings } from "./lib/settings.ts";
 import { basename } from "./lib/text.ts";
 
-/** settings.json 中 "pi-notify" 键下的扩展配置 */
+/** settings.json 中 extensionSetting."pi-notify" 下的扩展配置 */
 interface PiNotifySettings {
-	/** 禁用整个扩展：任何环境下都不发通知 */
-	disable?: boolean;
+	/** 总开关；默认 true，显式 false 时整个扩展不注册。 */
+	enabled?: boolean;
 	/** 在 herdr 终端环境中禁用通知 */
 	disableInHerdr?: boolean;
 }
 
 const SETTINGS_KEY = "pi-notify";
-/** disable 默认值：默认启用通知 */
-const DEFAULT_DISABLE = false;
 /** disableInHerdr 默认值：herdr 环境默认启用通知 */
 const DEFAULT_DISABLE_IN_HERDR = false;
 
-function readSettings(pi: ExtensionAPI): Required<PiNotifySettings> {
+function readSettings(pi: ExtensionAPI): Required<Omit<PiNotifySettings, "enabled">> {
 	const settings = readExtensionSettings<PiNotifySettings>(pi, SETTINGS_KEY);
 	return {
-		disable: settings.disable ?? DEFAULT_DISABLE,
 		disableInHerdr: settings.disableInHerdr ?? DEFAULT_DISABLE_IN_HERDR,
 	};
 }
@@ -92,13 +89,15 @@ function notify(title: string, body: string): void {
 // ─── 扩展入口 ───
 
 export default function (pi: ExtensionAPI) {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
+
 	// 视图先于本扩展的 agent_settled handler 创建：settle 时 `run` 已落成 false。
 	const activity = createActivityView(pi);
 	// 两代 herdr 都算，判定规则统一在 lib/herdr
 	const inHerdr = inHerdrEnv();
 	// getSettings 是 action 方法，工厂加载阶段不可用；首次通知时读取一次并缓存，
 	// pi 重启或 /reload 重新加载扩展后缓存自动重建
-	let settings: Required<PiNotifySettings> | undefined;
+	let settings: ReturnType<typeof readSettings> | undefined;
 	let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 
 	// pi >= 1.3.0：agent_settled 事件自带 aborted 字段，无需再通过 agent_end + ctx.signal 跟踪
@@ -109,9 +108,7 @@ export default function (pi: ExtensionAPI) {
 		// herdr 子 agent 会话的一轮结束不面向人，不通知
 		if (process.env.PI_AGENT_ID?.trim()) return;
 		settings ??= readSettings(pi);
-		// { "pi-notify": { "disable": true } } 整体禁用；
-		// { "pi-notify": { "disableInHerdr": true } } 仅禁用 herdr 环境（herdr 环境默认启用）
-		if (settings.disable) return;
+		// { "extensionSetting": { "pi-notify": { "disableInHerdr": true } } } 仅禁用 herdr 环境
 		if (inHerdr && settings.disableInHerdr) return;
 		// 等 settle 的所有 handler 与活动视图落定：cron / bg 可能立刻起下一轮。
 		if (notifyTimer !== undefined) clearTimeout(notifyTimer);

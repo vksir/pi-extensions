@@ -68,6 +68,7 @@ import {
 	type AgentMessageType,
 } from "./lib/agent-protocol.ts";
 import { createActivityView, onActivityHello, publishChildren } from "./lib/activity.ts";
+import { isExtensionEnabled } from "./lib/settings.ts";
 import { installStatusAdapter } from "./lib/program-status.ts";
 import { errorMessage } from "./lib/errors.ts";
 import { ERROR_PREFIX, piHerdrAgentPrompt } from "./prompt/pi-herdr-agent.ts";
@@ -193,6 +194,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	const env = options.env ?? process.env;
 	// 只工作在 herdr app + hc 环境：地址与 socket 都由 hc 注入，缺一不注册。
 	if (!inHcEnv(env)) return;
+	if (!isExtensionEnabled(pi, "pi-herdr-agent")) return;
 
 	// 活动视图先于本扩展的 agent_settled handler 创建：settle 时 `run` 已经先落成 false。
 	const activity = createActivityView(pi);

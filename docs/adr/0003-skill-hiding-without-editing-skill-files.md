@@ -9,7 +9,7 @@ pi-skill-visibility 在 `before_agent_start` 钩子里对 `event.systemPromptOpt
 - 系统提示词每次 run 都由该数组经 `formatSkillsForPrompt` 构建，而该函数过滤 `disableModelInvocation === true` 的 skill——置位后效果与 frontmatter 写法逐字节一致。
 - `/skill:<名称>` 命令的展开读的是 resourceLoader 的完整 skill 列表，不经过这条路径，所以显式调用不受影响——这正是 `disable-model-invocation` 的语义边界。
 
-配置放 settings.json 的 `pi-skill-visibility.hidden`（`pi.getSettings()` 返回全局与项目合并后的结果），skill 名称匹配大小写不敏感。
+配置放 settings.json 的 `extensionSetting.pi-skill-visibility.hidden`（`pi.getSettings()` 返回全局与项目合并后的结果），skill 名称匹配大小写不敏感。
 
 ## 被否决的选项
 

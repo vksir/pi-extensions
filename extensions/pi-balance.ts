@@ -25,6 +25,9 @@ import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { checkers, queryBalances, queryFreeModels } from "./lib/balance/providers.ts";
 import { renderBalance, renderFreeModels, renderProviders, providerCommand } from "./lib/balance/render.ts";
 import { renderDimLines } from "./lib/render.ts";
+import { isExtensionEnabled } from "./lib/settings.ts";
+
+const SETTINGS_KEY = "pi-balance";
 
 interface BalanceEntry {
 	lines: string[];
@@ -44,6 +47,8 @@ function balanceTargets(): AutocompleteItem[] {
 }
 
 export default function (pi: ExtensionAPI) {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
+
 	// 注册 entry renderer，使 /balance 结果在 TUI 中漂亮渲染
 	pi.registerEntryRenderer<BalanceEntry>("balance", (entry, _options, theme) =>
 		renderDimLines(theme, entry.data?.lines ?? ["(no data)"]),

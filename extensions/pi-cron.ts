@@ -41,6 +41,7 @@ import {
 	parseInterval,
 } from "./lib/cron/schedule.ts";
 import { renderLineBox, type EntryLine } from "./lib/render.ts";
+import { isExtensionEnabled } from "./lib/settings.ts";
 import { truncate } from "./lib/text.ts";
 
 // 纯逻辑拆到 lib/，仍从本模块转出，保持既有导入路径可用。
@@ -63,6 +64,7 @@ export type { CronConversion, CronFields } from "./lib/cron/schedule.ts";
 const MAX_JOBS = 64;
 /** setTimeout 的安全分块：2^31-1 ms ≈ 24.8 天，取 6 小时留足余量 */
 const TICK_CHUNK_MS = 6 * 60 * 60 * 1000;
+const SETTINGS_KEY = "pi-cron";
 const STORE_KEY = Symbol.for("vksir.pi-cron.jobs");
 const CUSTOM_TYPE = "pi-cron";
 const INFO_TYPE = "pi-cron-info";
@@ -163,6 +165,8 @@ function jobLines(job: CronJob, now: number): CronInfoLine[] {
 // ─── 扩展 ───
 
 export default function (pi: ExtensionAPI) {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
+
 	// 视图在扩展自己的 agent 事件 handler 之前创建：settle 时 `run` 已经先落成 false。
 	const activity = createActivityView(pi);
 

@@ -29,6 +29,26 @@ node --test tests/*.test.ts
 | [pi-bg](extensions/pi-bg.ts) | 后台运行：`bash_bg` / `codemode_bg` 立即返回，结束后把结果作为消息回发；普通任务 1 小时硬上限，`service: true` 常驻服务不设上限、不计入 working；前台 `bash` / `codemode` 超过等待预算（默认 3 分钟）自动转成后台任务；`bg_ops` 工具（list / show / kill）与 `/bg` 命令查看/终止，并与内置工具的启用状态联动 |
 | [pi-herdr-agent](extensions/pi-herdr-agent.ts) | 用 herdr-core（hc）的终端树跑子 agent：`agent` 拉起、`agent_ops` 管理（list / send / kill），消息进来一律交给 pi 插入当前轮（不吞、不排队）；回信由 agent 自己 `send`，扩展不代发；`/agent list` 显示 agent 树；仅 herdr app + hc 环境生效 |
 | [pi-progress](extensions/pi-progress.ts) | 长任务进展：`progress` 工具让模型用一句话报告当前阶段，显示在输入框上方的 widget（每条带 `HH:MM`，最新一条有 `▌` 强调条，当前轮次最多 5 条），下次轮次开始时清空；`/progress` 按轮次列出本会话全部记录（含历史轮次）；子代理照常注册 |
+| [pi-skill-visibility](extensions/pi-skill-visibility.ts) | 通过 settings.json 把指定 skill 从系统提示词的 skills 名录中隐藏；被隐藏的 skill 仍可用 `/skill:<名称>` 显式调用 |
+| [pi-windows-fix](extensions/pi-windows-fix.ts) | Windows 兼容修复：路径工具里的 `/tmp/...` 改到系统临时目录，bash 里的 `>nul` 改成 `>/dev/null` |
+| [pi-extension-setting](extensions/pi-extension-setting.ts) | 统一配置本仓库所有扩展：`/extension-setting` 打开与 `/settings` 同款的英文设置面板，切换开关与修改配置项；所有扩展都有 `enabled` 总开关 |
+
+### 扩展设置（/extension-setting）
+
+配置统一放在 settings.json 的 `extensionSetting.<扩展名>` 下；每个扩展都有 `enabled` 总开关，默认 `true`：
+
+```json
+{
+	"extensionSetting": {
+		"pi-bg": { "enabled": true, "promoteAfterSeconds": 180, "hud": true },
+		"pi-title": { "autoName": true }
+	}
+}
+```
+
+`/extension-setting` 打开与 `/settings` 同款的设置面板：直接列出所有扩展的开关与配置项，`Enter` / `Space` 切换或循环取值，字符串/数字项进入输入子菜单，`Esc` 退出。面板文案全英文，保存后 `/reload` 生效；打开面板不会上报 OSC 7501 的 blocked 状态。
+
+写入全局 `~/.pi/agent/settings.json`（或 `PI_CODING_AGENT_DIR` 指向的目录）；配置在扩展加载阶段读取，改后 `/reload` 生效。项目 `.pi/settings.json` 也可以手写同样的结构，项目值覆盖全局值。旧版顶层键（`pi-bg`、`pi-title` 等）仍可读，但新配置请只写 `extensionSetting`。`pi-extension-setting` 本身也能关闭；关闭后需要手动改 settings.json 把 `extensionSetting.pi-extension-setting.enabled` 改回 true 或删掉该键。
 
 `/balance codex` 需要先通过 `/login openai-codex` 登录 ChatGPT Plus/Pro 订阅。`/balance opencode` 查 OpenCode Go 的 5 小时/周/月额度，需要先配置 `opencode-go` 的 API Key。
 
@@ -57,9 +77,11 @@ node --test tests/*.test.ts
 
 ```json
 {
-	"pi-progress": {
-		"enabled": true,
-		"maxLines": 5
+	"extensionSetting": {
+		"pi-progress": {
+			"enabled": true,
+			"maxLines": 5
+		}
 	}
 }
 ```
@@ -164,16 +186,20 @@ node --test 'tests/pi-context.test.ts'
 
 ```json
 {
-	"pi-title": {
-		"autoName": true
+	"extensionSetting": {
+		"pi-title": {
+			"autoName": true
+		}
 	}
 }
 ```
 
 ```json
 {
-	"pi-title": {
-		"autoNameModel": "anthropic/claude-haiku-4-5"
+	"extensionSetting": {
+		"pi-title": {
+			"autoNameModel": "anthropic/claude-haiku-4-5"
+		}
 	}
 }
 ```
@@ -210,7 +236,8 @@ node --test 'tests/herdr.test.ts' 'tests/pi-btw.test.ts' 'tests/session-snapshot
 两个后台工具都是内置工具的**薄壳**：真正的执行委托给 `bash` / `codemode`（`ctx.executeTool`），因此截断（`bash` 是尾部 2000 行 / 50KB + 全文临时文件；`codemode` 是它自己的 10k token 预算）、退出码、结构化输出、`tool_call` hook 与权限检查全部与内置逐字一致；后台脚本里调 `tools.*` 的语义也与 `codemode` 相同。为什么不自研、也不做成 `bash` 的一个参数，见 [ADR-0006](docs/adr/0006-bg-tools-delegate-to-builtin.md)。
 
 - **TUI 回显与内置 bash 工具一致**：完成消息卡片、`bg_ops show` 的工具结果、`/bg show` 的卡片，折叠时都只画最后 5 个视觉行（按终端宽度折行后的行）并在顶部提示 `ctrl+o to expand`；输出被内置工具截断时，正文末尾的脚注改画成 `[Full output: … Truncated: showing X of Y lines]` 一行。模型看到的正文不变：`bash_bg` 继承内置 bash 的尾部截断，`codemode_bg` 继承 codemode 的 token 截断。实现集中在 `lib/tui/visual-tail.ts`。
-- 启动返回只有一行 `bg_ops b3f1a2c4 started in background.`，完整结果**不**出现在 tool result 里，而是任务结束时以自定义消息 `pi-bg` 回传：头行 `[bg_ops b3f1a2c4] bash_bg · npm test — done · exit 0 · 12s`，空行后是内置工具的原样输出（空输出为 `(no output)`）。
+- **在跑清单常驻在编辑器下方**：`bash_bg` / `codemode_bg` / 晋升出来的任务一行一个，形如 `● 3706cd52  bash_bg  2m18s  npm test`，耗时每秒刷新；普通任务在前、常驻服务在后，服务只用标记 `◆` 区分（普通任务是 `●`，不再写 `(service)`）。来源标签与耗时列宽都取本次要画的最长值，所以混了 `codemode_bg`、耗时长短不一时，耗时和后面的命令（摘要）都上下对齐；全是 `bash_bg` 且耗时同长时不多补空格。窄于 64 列放弃对齐，把宽度留给摘要。任务最多 3 行、服务 2 行，多出的收成 `... N more`（与 `bg_ops list` 同一写法）；0 个在跑时整块消失，不留空行。关闭后工具、`/bg` 与回传都不受影响。
+- 启动返回只有一行 `bg_ops b3f1a2c4 started in background.`（TUI 结果行：`service: true` 时末尾多一段 `(service)`），完整结果**不**出现在 tool result 里，而是任务结束时以自定义消息 `pi-bg` 回传：头行 `[bg_ops b3f1a2c4] bash_bg · npm test — done · exit 0 · 12s`，空行后是内置工具的原样输出（空输出为 `(no output)`）。
 - 回传走 `pi.sendMessage(..., { deliverAs: "steer", triggerTurn: true })`：不打断当前 LLM 调用，当前 turn 的工具跑完、下次调用前投递；agent 空闲时立刻起一轮。
 - **有限任务 1 小时硬上限**：`bash_bg` / `codemode_bg` 的普通任务最多跑 1 小时，到点中止并按失败回传；前台晋升的任务从原始调用开始算同一小时。`service: true` 表示常驻服务，没有这个上限，也不计入活动状态的 working；它仍然占用并发名额、结束后照常回传。
 - 后台任务受**自己的** `AbortController` 约束。发起它的 tool call 被 Esc 中断不会连坐杀掉后台任务。
@@ -219,7 +246,7 @@ node --test 'tests/herdr.test.ts' 'tests/pi-btw.test.ts' 'tests/session-snapshot
   - 模型显式给的 `timeout` 照旧透传给内置实现：到点仍然失败，只是不再让整轮陪它卡住。
   - 晋升不受并发上限限制；`bash_bg` / `codemode_bg` 仍受 64 上限。
   - 晋升后父轮 Esc 不再连坐（与后台任务一致）。
-  - 等待预算 = `settings.json` 的 `pi-bg.promoteAfterSeconds`（默认 `180`，`<= 0` 关闭；关闭时连覆盖版都不注册）。
+  - 等待预算 = `settings.json` 的 `extensionSetting.pi-bg.promoteAfterSeconds`（默认 `180`，`<= 0` 关闭；关闭时连覆盖版都不注册）。
 - **任务 id 一律写成 `bg_ops <id>`**：启动返回、完成消息、列表、`bg_ops kill` 的回显都是 `bg_ops a3307cb8 started in background` 这种形式。裸 8 位十六进制 id 与子 Agent 的 id 同形，模型会误调 `get_subagent_result`，所以 id 从不单独出现。
 - `bg_ops` 工具与 `/bg` 命令：列出在跑任务与最近 20 条已完成记录；`bg_ops show <id>`（或 `/bg show <id>`）打印命令/脚本、状态与输出（在跑任务给已产出的部分）；`bg_ops kill <id>`（或 `/bg kill`）中止任务，连带杀掉它的进程树。`bash_bg` / `codemode_bg` 同时最多 64 个任务，超出直接拒绝（转后台的不占这个名额）。
 - **来源标签分两类**：起过的写 `bash_bg` / `codemode_bg`，转后台的写 `bash (promoted)` / `codemode (promoted)`。`bg_ops list` 行、`bg_ops show` 头行、完成消息头行、`/bg` 卡片、TUI 里 `bg_ops list` 的行，全部共用 `originLabel()`——两类任务的 kind 相同，不写这个标签就分不出哪条是被接走的。
@@ -229,6 +256,22 @@ node --test 'tests/herdr.test.ts' 'tests/pi-btw.test.ts' 'tests/session-snapshot
 - **文案**：给模型的文字全部在 `extensions/prompt/pi-bg.ts`，规则见 `extensions/prompt/README.md`。两条跨调用的规则（《长命令用后台工具》《不许 wait / poll / sleep》）都挂在 `bg_ops` 的 `promptGuidelines` 里：守则平铺进 rules 段，本来就不分工具，而文案里所有后台任务（含晋升出来的）都叫 `bg_ops`，挂一处就盖全；只有一个后端可用时第一句由 `backgroundTools()` 自动收窄到那个工具名。除晋升返回的回传事实外不写进返回值。
 - **缓存稳定性**：三个工具在首次 `session_start` 注册一次（幂等守卫挡住 `rebindCurrentSession` 的二次触发），`description` / `promptSnippet` / `parameters` 全部确定，`prepareLoadout` 是纯函数，所以一局会话内系统提示词、工具列表与顺序都不变。`session_shutdown` 不区分 reason，五种理由都是「离开这个会话」。
 - **Windows + Git Bash 的不保证项**：pi 的 `killProcessTree` 在 Windows 上用 `taskkill /F /T <pid>`，而 MSYS 子进程（`sleep`、`grep` 这类）在 Windows 记录的父进程并不是 bash，所以中止后可能残留孤儿进程。对前台 `bash` 调用按 Esc 是**完全一样**的行为，不是 pi-bg 引入的。所以 `/new` 与 `bg_ops kill` 保证的是「本次会话不再回传、内置执行已收到 abort」，**不是**「进程一定被杀死」——这个保证在 Windows + MSYS 上是弱的。
+
+`settings.json` 配置（改后 `/reload` 生效）：
+
+```json
+{
+	"extensionSetting": {
+		"pi-bg": {
+			"promoteAfterSeconds": 180,
+			"hud": true
+		}
+	}
+}
+```
+
+- `promoteAfterSeconds` 默认 `180`；`<= 0` 关闭前台等待预算，连覆盖版都不注册。
+- `hud` 默认 `true`；`false` 不挂编辑器下方的在跑清单（工具、`/bg`、回传都不受影响）。
 
 回归测试（Node.js 24+）：
 
@@ -300,8 +343,10 @@ settle 之后如果还有有限 bg 任务、待触发的 cron 或正在工作的
 
 ```json
 {
-	"pi-notify": {
-		"disableInHerdr": true
+	"extensionSetting": {
+		"pi-notify": {
+			"disableInHerdr": true
+		}
 	}
 }
 ```
@@ -310,8 +355,10 @@ settle 之后如果还有有限 bg 任务、待触发的 cron 或正在工作的
 
 ```json
 {
-	"pi-notify": {
-		"disable": true
+	"extensionSetting": {
+		"pi-notify": {
+			"enabled": false
+		}
 	}
 }
 ```
@@ -326,18 +373,19 @@ settle 之后如果还有有限 bg 任务、待触发的 cron 或正在工作的
 | `lib/auto-name.ts` | 自动标签名：标题清洗与最多三次尝试的重试循环 |
 | `lib/hc.ts` | herdr-core 的 JSON-RPC 客户端（命名管道、一行一条） |
 | `lib/agent-protocol.ts` | agent 消息信封（XML 拼装/解析）与名称校验（纯函数） |
-| `lib/tui/` | 全部 TUI 渲染：消息卡片、`agent_ops` / `progress` 工具行、`progress` 进展 widget 与 `/progress` 卡片、`/agent list` 树卡片、`/bg` 任务卡片、备注行；规范见 `docs/tui.md` |
-| `lib/activity.ts` | 进程级活动状态：pi-bg / pi-cron / pi-herdr-agent 经 `pi.events` 发布，派生 `oscWorking` / `busyForCron` / `taskWorking` / `keepAlive` |
+| `lib/tui/` | 全部 TUI 渲染：消息卡片、`agent_ops` / `progress` 工具行、`progress` 进展 widget、在跑任务清单 widget、`/progress` 卡片、`/agent list` 树卡片、`/bg` 任务卡片、备注行；规范见 `docs/tui.md` |
+| `lib/activity.ts` | 进程级活动状态：来源经 `pi.events` 汇总，供 OSC、通知、标题与空闲销毁读取 |
 | `lib/program-status.ts` | OSC 7501 输出适配器：活动状态期间把内核的 `done` / `idle` 压成 `working`，空闲后补写原状态 |
 | `lib/cron/schedule.ts` | cron 表达式解析、下次触发、间隔换算（纯函数） |
 | `lib/cron/presentation.ts` | 排期的人类可读化与触发 prompt 包装 |
 | `lib/bg/jobs.ts` | 后台任务表：上限、淘汰、id 分配（纯函数） |
-| `lib/bg/format.ts` | 后台任务的格式片段（耗时、状态行）与 `/bg` 卡片的数据整形 |
+| `lib/bg/format.ts` | 后台任务的格式片段（耗时、状态行）、`/bg` 卡片与在跑清单 widget 的数据整形 |
 | `extensions/prompt/` | 全部模型可见文案，按扩展一文件；规则见 `extensions/prompt/README.md` |
 | `lib/balance/providers.ts` | Provider 凭据、请求与响应归一化 |
 | `lib/balance/render.ts` | `/balance` 结果排版 |
 | `lib/json.ts` | Agent 数据目录 JSON 的容错读取与原子写入 |
-| `lib/settings.ts` | settings.json 中的扩展配置读取 |
+| `lib/settings.ts` | settings.json 中的扩展配置读取：`extensionSetting.<扩展名>`、`enabled` 总开关与旧键兼容 |
+| `lib/extension-settings.ts` | 所有扩展的配置清单、值解析与 `/extension-setting` 的全局写入 |
 | `lib/render.ts` | entry 结果块的统一渲染 |
 | `lib/text.ts` | basename、truncate 等文本工具 |
 | `lib/http.ts` | HTTP 错误摘要 |

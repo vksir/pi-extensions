@@ -7,6 +7,9 @@
  *   bash_bg seq 1 120
  *   bg_ops fdbe6e2a started in background
  *
+ *   bash_bg sleep 3600        （service: true）
+ *   bg_ops 513c2299 started in background (service)
+ *
  *   bg_ops show fdbe6e2a
  *   bg_ops fdbe6e2a — bash_bg · done · exit 0 · 0.0s
  *   command: seq 1 120
@@ -19,8 +22,9 @@
  * 展开（ctrl+o）后 `bg_ops show` 显示完整输出，与内置 bash 工具的结果卡片同一套折叠机制
  * （尾部 5 个视觉行 + 尾部提示）。`bg_ops list` 折叠时只画前 5 条任务。
  *
- * 颜色：工具名 `toolTitle` 加粗；参数、正文 `muted`；折叠提示与列表行 `dim`；
- * 完成状态用 `accent`；错误用 `error`。命令/脚本预览折叠时最多 3 行、每行 100 字符。
+ * 颜色：工具名 `toolTitle` 加粗；参数、正文 `muted`；折叠提示、列表行 `dim`；
+ * 结果行的 `(service)` 与 `started in background` 同色（`muted`）；完成状态用 `accent`；
+ * 错误用 `error`。命令/脚本预览折叠时最多 3 行、每行 100 字符。
  */
 
 import {
@@ -52,6 +56,8 @@ export interface BgJobSnapshot {
 	origin: BgJob["origin"];
 	label: string;
 	status: BgJob["status"];
+	/** true = 常驻服务（`service: true`）；结果行据此补 `. service`。 */
+	service?: boolean;
 	text: string;
 	fullOutputPath?: string;
 	truncation?: BgTruncation;
@@ -74,10 +80,10 @@ export function backgroundResultRenderer(
 	const job = details?.jobs?.[0];
 	const first = result.content[0];
 	const text = first?.type === "text" ? first.text : "";
+	if (!job) return new Text(theme.fg("muted", text), 0, 0);
+	const suffix = job.service ? ` ${theme.fg("muted", "(service)")}` : "";
 	return new Text(
-		job
-			? `${theme.fg("accent", `bg_ops ${job.id}`)} ${theme.fg("muted", "started in background")}`
-			: theme.fg("muted", text),
+		`${theme.fg("accent", `bg_ops ${job.id}`)} ${theme.fg("muted", "started in background")}${suffix}`,
 		0,
 		0,
 	);

@@ -32,11 +32,14 @@ import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { createFirstTokenTimer, createRateFooter, formatFirstToken, formatRate } from "./lib/footer-rate.ts";
 import { renderDimLines } from "./lib/render.ts";
+import { isExtensionEnabled } from "./lib/settings.ts";
 import type { SessionUsageTotals } from "./lib/session-usage.ts";
 import { openTokenStatsClient, type TokenStatsClient } from "./lib/token-stats-client.ts";
 import type { DayModelRow, RateModelRow } from "./lib/token-stats-db.ts";
 
 // ─── 存储 ───
+
+const SETTINGS_KEY = "pi-token-stats";
 
 /** 下个版本删掉这一行与 importLegacyCache 的 import：旧 JSON 迁移是临时的。 */
 const LEGACY_CACHE_FILE = "token-stats.json";
@@ -398,6 +401,8 @@ export function tokenArgumentCompletions(prefix: string): AutocompleteItem[] | n
 // ─── 扩展 ───
 
 export default function (pi: ExtensionAPI) {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
+
 	// 首字时间只能在流式过程中测：消息落盘后只剩耗时（durationMs），没有首字点。
 	const firstToken = createFirstTokenTimer();
 

@@ -14,6 +14,7 @@ import {
 } from "../extensions/lib/bg/jobs.ts";
 import {
 	bgInfoJobs,
+	bgWidgetData,
 	deliveryContent,
 	elapsedText,
 	listText,
@@ -119,6 +120,8 @@ test("耗时格式：一位小数 → 整秒 → 分秒", () => {
 	assert.equal(elapsedText(3_240), "3.2s");
 	assert.equal(elapsedText(42_400), "42s");
 	assert.equal(elapsedText(63_000), "1m03s");
+	assert.equal(elapsedText(3_600_000), "1h00m");
+	assert.equal(elapsedText(3_725_000), "1h02m");
 	assert.equal(elapsedText(-5), "0.0s");
 });
 
@@ -238,6 +241,8 @@ test("/bg 卡片：在跑全显，已完成只取最新 5 条", () => {
 import { createActivityView } from "../extensions/lib/activity.ts";
 import { captureCodemodeTool, registerPiBg } from "../extensions/pi-bg.ts";
 import { BG_INFO_ENTRY, visibleJobs } from "../extensions/lib/tui/bg-info.ts";
+import { BG_WIDGET_KEY, renderBgWidget } from "../extensions/lib/tui/bg-widget.ts";
+import { backgroundResultRenderer } from "../extensions/lib/tui/bg-tools.ts";
 import { VisualTailPreview, stripTruncationFooter, truncationWarning } from "../extensions/lib/tui/visual-tail.ts";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -259,6 +264,14 @@ interface FakePi {
 	settings: Record<string, unknown>;
 	messageRenderers: Map<string, any>;
 	entryRenderers: Map<string, any>;
+	widgets: WidgetCall[];
+}
+
+/** 一次 `ctx.ui.setWidget` 调用；`content` 为 undefined 表示撤掉 widget。 */
+interface WidgetCall {
+	key: string;
+	content?: ((tui: any, theme: any) => { render(width: number): string[] }) | undefined;
+	options?: { placement?: string };
 }
 
 /** 内置工具的假 schema：测试只需证明「直接复用引用」，形状不重要。 */
@@ -296,6 +309,7 @@ function fakePi(active: string[] = ["bash", "codemode"]): FakePi {
 	const settings: Record<string, unknown> = {};
 	const messageRenderers = new Map<string, any>();
 	const entryRenderers = new Map<string, any>();
+	const widgets: WidgetCall[] = [];
 	const events = fakeEvents();
 	const pi = {
 		registerTool: (def: any) => {
@@ -319,7 +333,7 @@ function fakePi(active: string[] = ["bash", "codemode"]): FakePi {
 		getActiveTools: () => [...active],
 		events,
 	} as unknown as ExtensionAPI;
-	return { pi, events, tools, commands, sent, handlers, entries, captured, settings, messageRenderers, entryRenderers };
+	return { pi, events, tools, commands, sent, handlers, entries, captured, settings, messageRenderers, entryRenderers, widgets };
 }
 
 /** 注册扩展并跑一次 `session_start`：工具是在那里注册的。 */
@@ -330,19 +344,40 @@ function setup(
 		promoteAfterSeconds?: number;
 		createBash?: (cwd: string) => ToolDefinition;
 		maxTaskRuntimeMs?: number;
+		hasUI?: boolean;
+		hud?: boolean;
+		enabled?: boolean;
 	} = {},
 ): FakePi {
 	const fake = fakePi(options.active);
-	fake.settings[SETTINGS_KEY] = { promoteAfterSeconds: options.promoteAfterSeconds ?? 0 };
+	fake.settings[EXTENSION_SETTINGS_KEY] = {
+		[SETTINGS_KEY]: {
+			...(options.enabled === undefined ? {} : { enabled: options.enabled }),
+			promoteAfterSeconds: options.promoteAfterSeconds ?? 0,
+			...(options.hud === undefined ? {} : { hud: options.hud }),
+		},
+	};
 	registerPiBg(fake.pi, options.codemode === undefined ? stubCodemode([]) : options.codemode, {
 		createBash: options.createBash ?? (() => stubBash()),
 		maxTaskRuntimeMs: options.maxTaskRuntimeMs,
 	});
-	fake.handlers.get("session_start")!({ type: "session_start" }, { cwd: process.cwd() });
+	fake.handlers.get("session_start")?.(
+		{ type: "session_start" },
+		{
+			cwd: process.cwd(),
+			hasUI: options.hasUI ?? false,
+			ui: {
+				setWidget(key: string, content: WidgetCall["content"], widgetOptions?: WidgetCall["options"]) {
+					fake.widgets.push({ key, content, options: widgetOptions });
+				},
+			},
+		},
+	);
 	return fake;
 }
 
 const SETTINGS_KEY = "pi-bg";
+const EXTENSION_SETTINGS_KEY = "extensionSetting";
 
 /** 假的覆盖目标：记录调用与信号，按 needs 决定何时结束。 */
 function stubBash(): ToolDefinition {
@@ -896,6 +931,243 @@ test("service jobs publish keep-alive activity but not working", async () => {
 	await tools.get("bg_ops")!.execute("call-3", { action: "kill", id }, undefined, undefined, ctx);
 	assert.equal(activity.state.bgServices, 0);
 	assert.equal(activity.state.keepAlive, false);
+});
+
+// ─── 编辑器下方的在跑清单（widget） ───
+
+/** widget 渲染用的主题替身：`fg` 直接把文字透出来，便于断言。 */
+const WIDGET_THEME = {
+	fg: (_token: string, text: string) => text,
+	bold: (text: string) => text,
+} as any;
+
+/** 组件只需要 `requestRender`；1s 刷新定时器在测试里不需要真的画帧。 */
+const WIDGET_TUI = { requestRender: () => undefined } as any;
+
+/** 把最后一次 widget 调用渲染成行（停掉行尾空格）。 */
+function renderWidget(fake: FakePi, width = 80): string[] {
+	const call = fake.widgets.at(-1);
+	assert.ok(call, "应该调用过 setWidget");
+	assert.ok(call.content, "widget 应该挂着，而不是被撤掉");
+	return call.content(WIDGET_TUI, WIDGET_THEME).render(width).map((line) => line.trimEnd());
+}
+
+/** 目前真正挂出来的 widget 调用（`content === undefined` 是撤掉）。 */
+function shownWidgets(fake: FakePi): WidgetCall[] {
+	return fake.widgets.filter((call) => call.content !== undefined);
+}
+
+test("在跑任务挂到编辑器下方的 widget，结束后撤掉", async () => {
+	const fake = setup({ hasUI: true });
+	let resolve!: (value: unknown) => void;
+	const ctx = { executeTool: () => new Promise((done) => (resolve = done)) };
+
+	const started = await fake.tools
+		.get("bash_bg")!
+		.execute("call-1", { command: "npm test" }, undefined, undefined, ctx);
+	const id = started.details.jobs[0].id;
+
+	const call = fake.widgets.at(-1)!;
+	assert.equal(call.key, BG_WIDGET_KEY);
+	assert.equal(call.options?.placement, "belowEditor");
+	const lines = renderWidget(fake);
+	assert.equal(lines.length, 1);
+	assert.ok(lines[0]!.startsWith("●"), lines[0]);
+	for (const part of [id, "bash_bg", "npm test"]) assert.ok(lines[0]!.includes(part), `${part} in ${lines[0]}`);
+
+	resolve(outcome("bash", "done", { exit_code: 0 }));
+	await until(() => fake.widgets.at(-1)?.content === undefined);
+});
+
+test("widget 用 ◆ 标出 service，行内不写 (service)", async () => {
+	const fake = setup({ hasUI: true });
+	const ctx = { executeTool: () => new Promise(() => undefined) };
+
+	await fake.tools.get("bash_bg")!.execute("call-1", { command: "npm test" }, undefined, undefined, ctx);
+	await fake.tools
+		.get("bash_bg")!
+		.execute("call-2", { command: "npm run dev", service: true }, undefined, undefined, ctx);
+
+	const lines = renderWidget(fake);
+	assert.equal(lines.length, 2);
+	assert.ok(lines[0]!.startsWith("●"), lines[0]);
+	assert.ok(!lines[0]!.includes("service"), lines[0]);
+	assert.ok(lines[1]!.startsWith("◆"), lines[1]);
+	assert.ok(!lines[1]!.includes("(service)"), lines[1]);
+	assert.ok(lines[1]!.includes("bash_bg"), lines[1]);
+	assert.ok(lines[1]!.includes("npm run dev"), lines[1]);
+});
+
+test("启动结果行：service 任务带 (service) 后缀", () => {
+	const row = (service: boolean): string =>
+		backgroundResultRenderer(
+			{
+				content: [{ type: "text", text: "bg_ops 513c2299 started in background." }],
+				details: {
+					action: "list",
+					jobs: [{ id: "513c2299", kind: "bash", origin: "start", label: "sleep 3600", status: "running", text: "running · 3.2s", service }],
+				},
+			} as any,
+			{} as any,
+			WIDGET_THEME,
+		)
+			.render(80)
+			.map((line) => line.trim())
+			.join("\n");
+
+	assert.equal(row(false), "bg_ops 513c2299 started in background");
+	assert.equal(row(true), "bg_ops 513c2299 started in background (service)");
+});
+
+test("结果行的 (service) 与 started in background 同色：都用 muted", () => {
+	const seen: Record<string, string> = {};
+	const theme = {
+		fg(token: string, text: string) {
+			seen[text] = token;
+			return text;
+		},
+		bold: (text: string) => text,
+	} as any;
+
+	backgroundResultRenderer(
+		{
+			content: [{ type: "text", text: "bg_ops 234b9f52 started in background." }],
+			details: {
+				action: "list",
+				jobs: [
+					{
+						id: "234b9f52",
+						kind: "bash",
+						origin: "start",
+						label: "sleep 3600",
+						status: "running",
+						text: "running · 1m13s",
+						service: true,
+					},
+				],
+			},
+		} as any,
+		{} as any,
+		theme,
+	).render(80);
+	assert.equal(seen["(service)"], "muted");
+	assert.equal(seen["started in background"], "muted");
+});
+
+test("extensionSetting.pi-bg.enabled 为 false 时不注册任何工具、命令与事件", () => {
+	const fake = setup({ enabled: false });
+
+	assert.equal(fake.tools.size, 0);
+	assert.equal(fake.commands.size, 0);
+	assert.equal(fake.handlers.size, 0);
+});
+
+test("旧顶层 pi-bg 键仍作为兼容读取", () => {
+	const fake = fakePi();
+	fake.settings[SETTINGS_KEY] = { hud: false };
+	registerPiBg(fake.pi, stubCodemode([]), { createBash: () => stubBash() });
+	fake.handlers.get("session_start")?.(
+		{ type: "session_start" },
+		{
+			cwd: process.cwd(),
+			hasUI: true,
+			ui: {
+				setWidget(key: string, content: WidgetCall["content"], widgetOptions?: WidgetCall["options"]) {
+					fake.widgets.push({ key, content, options: widgetOptions });
+				},
+			},
+		},
+	);
+	assert.ok(fake.tools.has("bash_bg"));
+});
+
+test("pi-bg.hud 为 false 时不挂 widget", async () => {
+	const fake = setup({ hasUI: true, hud: false });
+	const ctx = { executeTool: () => new Promise(() => undefined) };
+
+	await fake.tools.get("bash_bg")!.execute("call-1", { command: "npm test" }, undefined, undefined, ctx);
+	assert.deepEqual(shownWidgets(fake), []);
+});
+
+test("没有 UI 的模式下不碰 setWidget", async () => {
+	const fake = setup({ hasUI: false });
+	const ctx = { executeTool: () => new Promise(() => undefined) };
+
+	await fake.tools.get("bash_bg")!.execute("call-1", { command: "npm test" }, undefined, undefined, ctx);
+	assert.deepEqual(fake.widgets, []);
+});
+
+test("widget 最多画 3 个任务、2 个服务，多出的收成一行计数", () => {
+	const jobs = [
+		...Array.from({ length: 5 }, (_, index) => job({ id: `task${index}`, startedAt: 1_000 + index })),
+		...Array.from({ length: 3 }, (_, index) => job({ id: `svc${index}`, service: true, startedAt: 2_000 + index })),
+	];
+	const lines = renderBgWidget(80, bgWidgetData(jobs), WIDGET_THEME);
+	assert.equal(lines.length, 3 + 2 + 1);
+	assert.equal(lines.filter((line) => line.startsWith("●")).length, 3);
+	assert.equal(lines.filter((line) => line.startsWith("◆")).length, 2);
+	assert.ok(lines.filter((line) => line.startsWith("◆")).every((line) => !line.includes("(service)")));
+	assert.equal(lines.at(-1), "... 3 more");
+});
+
+test("widget 混了 codemode_bg 时耗时列上下对齐，全是 bash_bg 时不拉长间隔", () => {
+	const now = Date.now();
+	const mixed = renderBgWidget(
+		80,
+		bgWidgetData([
+			job({ id: "b3f1a2c4", label: "npm test", startedAt: now - 63_000 }),
+			job({ id: "9c0ffee1", kind: "codemode", label: "fetch urls", startedAt: now - 63_000 }),
+		]),
+		WIDGET_THEME,
+	);
+	const columns = mixed.map((line) => line.indexOf("1m03s"));
+	assert.ok(columns.every((at) => at > 0), mixed.join("\n"));
+	assert.equal(new Set(columns).size, 1, mixed.join("\n"));
+
+	// 同一种来源标签、耗时同长：列宽就取自己，不补多余空格
+	const uniform = renderBgWidget(
+		80,
+		bgWidgetData([job({ id: "b3f1a2c4", label: "npm test", startedAt: now - 63_000 })]),
+		WIDGET_THEME,
+	);
+	assert.ok(uniform[0]!.includes("bash_bg  1m03s"), uniform[0]);
+
+	// 耗时长短不一时补空格，命令（摘要）列也要对齐
+	const ragged = renderBgWidget(
+		80,
+		{
+			tasks: [
+				{ id: "0e91de04", kind: "bash_bg", label: "sleep 300", elapsed: "58s" },
+				{ id: "d4073b87", kind: "codemode_bg", label: "await tools.bash()", elapsed: "4.0s" },
+			],
+			services: [{ id: "9c0ffee1", kind: "bash_bg", label: "node server.js", elapsed: "1h04m" }],
+		},
+		WIDGET_THEME,
+	);
+	const labels = ["sleep 300", "await tools.bash()", "node server.js"];
+	const starts = ragged.map((line) => {
+		const label = labels.find((candidate) => line.includes(candidate));
+		assert.ok(label, line);
+		return line.indexOf(label);
+	});
+	assert.equal(new Set(starts).size, 1, ragged.join("\n"));
+});
+
+test("widget 在 40 列窄终端下不溢出，且保住摘要", () => {
+	const jobs = [
+		job({ id: "b3f1a2c4", label: "x".repeat(200), startedAt: Date.now() - 63_000 }),
+		job({ id: "9c0ffee1", kind: "codemode", origin: "promote", service: true, label: "fetch 12 urls", startedAt: Date.now() - 3_725_000 }),
+	];
+	const lines = renderBgWidget(40, bgWidgetData(jobs), WIDGET_THEME);
+	assert.ok(lines.length > 0);
+	for (const line of lines) {
+		assert.ok(visibleWidth(line) <= 40, `${visibleWidth(line)} > 40: ${line}`);
+		if (line.startsWith("●") || line.startsWith("◆")) assert.ok(line.includes("…"), `窄终端行应该有省略号：${line}`);
+	}
+	// 紧凑排版：来源、耗时、摘要都在（上例靠前的列不会把摘要挤没）
+	assert.ok(lines[0]!.includes("bash_bg"), lines[0]);
+	assert.ok(lines[0]!.includes("1m03s"), lines[0]);
+	assert.ok(lines[0]!.includes("xxxx"), lines[0]);
 });
 
 test("finite background tasks stop at the hard runtime cap", async () => {

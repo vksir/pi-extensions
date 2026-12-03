@@ -101,7 +101,7 @@ async function setup(
 			appendEntry(customType: string, data?: unknown) {
 				entries.push({ type: "custom", customType, data });
 			},
-			getSettings: () => settings,
+			getSettings: () => ({ extensionSetting: settings }),
 		};
 		progressExtension(pi as never);
 

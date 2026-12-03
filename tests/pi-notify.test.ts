@@ -8,6 +8,8 @@ type SettleHandler = (event: { aborted?: boolean }, ctx: { mode: string }) => Pr
 interface Setup {
 	/** 触发已注册的 agent_settled handler，并等通知的 setTimeout 落地。 */
 	fire: (options?: { aborted?: boolean; mode?: string }) => Promise<void>;
+	/** 扩展被 enabled: false 关掉时不会注册 handler。 */
+	hasHandler: () => boolean;
 	/** handler 期间写进 stdout 的转义序列（即通知报文），取后不清零。 */
 	oscWrites: () => string[];
 	/** 发布一个活动源快照。 */
@@ -21,7 +23,7 @@ interface Setup {
  * 模块，保证每个 setup 拿到干净的注册流程。
  */
 let moduleSeq = 0;
-async function setup(): Promise<Setup> {
+async function setup(settings: Record<string, unknown> = {}): Promise<Setup> {
 	// 本进程可能带着 herdr 的环境变量，先摘掉再导入，让 inHerdrEnv 按否处理。
 	const herdrEnvKeys = ["HERDR_ENV", "HERDR_TAB_ID", "HERDR_BIN_PATH", "HC_TERMINAL_ID", "PI_AGENT_ID"] as const;
 	const savedEnv = new Map(herdrEnvKeys.map((k) => [k, process.env[k]]));
@@ -47,7 +49,7 @@ async function setup(): Promise<Setup> {
 			handlers.set(event, handler);
 			return () => handlers.delete(event);
 		},
-		getSettings: () => ({}),
+		getSettings: () => settings,
 		events,
 	};
 	notifyExtension(pi as never);
@@ -73,9 +75,10 @@ async function setup(): Promise<Setup> {
 	}) as typeof process.stdout.write;
 
 	return {
+		hasHandler: () => handlers.has("agent_settled"),
 		async fire({ aborted = false, mode = "tui" } = {}) {
 			chunks.length = 0;
-			await handlers.get("agent_settled")!({ aborted }, { mode });
+			await handlers.get("agent_settled")?.({ aborted }, { mode });
 			await new Promise((resolve) => setTimeout(resolve, 5));
 		},
 		oscWrites: () => chunks.filter((chunk) => chunk.includes("\x1b]")),
@@ -91,6 +94,17 @@ async function setup(): Promise<Setup> {
 		},
 	};
 }
+
+test("enabled: false 时不注册 agent_settled", async () => {
+	const t = await setup({ extensionSetting: { "pi-notify": { enabled: false } } });
+	try {
+		assert.equal(t.hasHandler(), false);
+		await t.fire();
+		assert.deepEqual(t.oscWrites(), []);
+	} finally {
+		t.restore();
+	}
+});
 
 test("没有活动源时 settle 照常通知", async () => {
 	const t = await setup();

@@ -7,18 +7,21 @@
 
 import { ERROR_PREFIX, piBgPrompt } from "../../prompt/pi-bg.ts";
 import type { BgInfoJob } from "../tui/bg-info.ts";
+import type { BgWidgetData, BgWidgetRow } from "../tui/bg-widget.ts";
 import { type BgJob, type BgStatus, originLabel } from "./jobs.ts";
 
 /** 完成消息的空输出占位，对齐内置 bash 的 `(no output)`。 */
 const EMPTY_OUTPUT = piBgPrompt.results.noOutput();
 
-/** 毫秒 → `3.2s` / `42s` / `1m03s`。 */
+/** 毫秒 → `3.2s` / `42s` / `1m03s` / `1h04m`。服务可以跑几小时，所以有小时段。 */
 export function elapsedText(ms: number): string {
 	const secs = Math.max(0, ms) / 1000;
 	if (secs < 10) return `${secs.toFixed(1)}s`;
 	const total = Math.round(secs);
 	if (total < 60) return `${total}s`;
-	return `${Math.floor(total / 60)}m${String(total % 60).padStart(2, "0")}s`;
+	if (total < 3600) return `${Math.floor(total / 60)}m${String(total % 60).padStart(2, "0")}s`;
+	const minutes = Math.floor((total % 3600) / 60);
+	return `${Math.floor(total / 3600)}h${String(minutes).padStart(2, "0")}m`;
 }
 
 export function statusLabel(status: BgStatus): string {
@@ -133,4 +136,22 @@ export function bgInfoJobs(jobs: readonly BgJob[]): BgInfoJob[] {
 function jobInput(job: BgJob): string {
 	const input = job.kind === "bash" ? job.input?.command : job.input?.code;
 	return typeof input === "string" ? input : job.label;
+}
+
+/**
+ * 编辑器下方 widget 的数据：只收在跑任务，普通任务与服务分开两段（服务的存活语义不同）。
+ * 耗时在每次渲染时重算，所以这个函数每次渲染都会被调用一次。
+ */
+export function bgWidgetData(jobs: readonly BgJob[]): BgWidgetData {
+	const running = jobs.filter((job) => job.status === "running").sort((left, right) => left.startedAt - right.startedAt);
+	const row = (job: BgJob): BgWidgetRow => ({
+		id: job.id,
+		kind: originLabel(job),
+		label: job.label,
+		elapsed: elapsedText(Date.now() - job.startedAt),
+	});
+	return {
+		tasks: running.filter((job) => job.service !== true).map(row),
+		services: running.filter((job) => job.service === true).map(row),
+	};
 }

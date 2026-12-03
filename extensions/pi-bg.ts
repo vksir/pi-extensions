@@ -18,7 +18,7 @@
  *     `model-only`，`ctx.executeTool` 根本调不到它（只认 direct / codemode / deferred），
  *     而 pi 只导出工厂、不导出沙箱，所以用一个吞掉 `registerTool` 的 shim 把真定义接住。
  *
- * 前台 bash / codemode 有**等待预算**（`pi-bg.promoteAfterSeconds`，默认 180 秒，<= 0 关闭）：
+ * 前台 bash / codemode 有**等待预算**（`extensionSetting.pi-bg.promoteAfterSeconds`，默认 180 秒，<= 0 关闭）：
  * 到点还没结束就把执行中的命令/脚本转成后台任务，立刻把控制权交还模型，进程/沙箱不重启
  * （ADR-0010）。实现方式是用同名注册覆盖内置工具，只换 `execute` 与 `renderResult`：
  *   - 传给它的是**自己的** AbortController，晋升前把父轮 Esc 转发下去，晋升时摘掉监听；
@@ -39,6 +39,10 @@
  * 只画最后 5 个视觉行（`lib/tui/visual-tail.ts`），被截断时把正文脚注换成一行
  * `[Full output: … Truncated: showing X of Y lines]`。模型看到的正文不变，仍由内置工具截断。
  *
+ * 在跑的任务另有一块常驻清单：编辑器下方的 widget（`lib/tui/bg-widget.ts`）按启动序列出普通
+ * 任务与 `service` 两段，耗时每秒刷新；0 个在跑时整块撤掉。`settings.json` 的 `extensionSetting.pi-bg.hud`
+ * 是它的开关，`/bg` 仍是完整列表。
+ *
  * 存续域与会话绑定：`/new`、`/reload`、`/resume`、`/fork`、退出都会触发 `session_shutdown`，
  * 一律 abort 在跑任务；`/new` 与 `/reload` 还会重建扩展实例，任务表随之清空。唯一不伴随
  * shutdown 的 `session_start` 来自 `rebindCurrentSession`（同一会话内重绑定），那里保留在跑
@@ -52,6 +56,7 @@ import {
 	type AgentToolResult,
 	type AgentToolUpdateCallback,
 	type ExtensionAPI,
+	type ExtensionContext,
 	type ExtensionToolContext,
 	type ToolDefinition,
 	type ToolLoadout,
@@ -75,6 +80,7 @@ import {
 } from "./lib/bg/jobs.ts";
 import {
 	bgInfoJobs,
+	bgWidgetData,
 	budgetText,
 	deliveryContent,
 	elapsedText,
@@ -86,6 +92,7 @@ import {
 } from "./lib/bg/format.ts";
 import { BG_INFO_ENTRY, bgInfoEntryRenderer, type BgInfoEntry } from "./lib/tui/bg-info.ts";
 import { BG_MESSAGE, bgMessageRenderer, type BgMessageDetails } from "./lib/tui/bg-message.ts";
+import { BG_WIDGET_KEY, createBgWidget } from "./lib/tui/bg-widget.ts";
 import {
 	backgroundCallRenderer,
 	backgroundResultRenderer,
@@ -96,7 +103,7 @@ import {
 	type BgToolDetails,
 } from "./lib/tui/bg-tools.ts";
 import { type EntryLine } from "./lib/render.ts";
-import { readExtensionSettings } from "./lib/settings.ts";
+import { isExtensionEnabled, readExtensionSettings } from "./lib/settings.ts";
 import { truncate } from "./lib/text.ts";
 
 const INFO_TYPE = BG_INFO_ENTRY;
@@ -107,7 +114,11 @@ const DEFAULT_PROMOTE_SECONDS = 180;
 const NESTED_ID = /\//;
 
 interface PiBgSettings {
+	/** 总开关；默认 true，显式 false 时不注册任何工具、命令与事件。 */
+	enabled?: boolean;
 	promoteAfterSeconds?: number;
+	/** 编辑器下方的在跑任务清单；默认 true，显式 false 关闭。 */
+	hud?: boolean;
 }
 
 /** 有限后台任务的硬上限：1 小时。service 任务不受这个限制。 */
@@ -134,6 +145,7 @@ export interface RegisterPiBgOptions {
 }
 
 export default function piBg(pi: ExtensionAPI): void {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
 	registerPiBg(pi, captureCodemodeTool(pi));
 }
 
@@ -164,6 +176,8 @@ export function captureCodemodeTool(pi: ExtensionAPI): ToolDefinition | null {
 }
 
 export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, options: RegisterPiBgOptions = {}): void {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
+
 	const jobs: LiveJob[] = [];
 	/** 会话已关闭：此后不再回传（任务本身在此期间被 kill） */
 	let closed = false;
@@ -173,6 +187,10 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 	let budgetMs = 0;
 	/** 当前会话的工作目录；重建内置 bash 时用它绑定 cwd。 */
 	let sessionCwd = process.cwd();
+	/** 编辑器下方清单的开关（settings `extensionSetting.pi-bg.hud`）；默认开。 */
+	let hudOn = true;
+	/** 有 UI 的上下文；非交互模式下 `hasUI` 为假，清单静默跳过。 */
+	let uiCtx: ExtensionContext | undefined;
 	/** 嵌套调用的 toolCallId：脚本或其它工具发起的调用永不晋升。 */
 	const nestedCalls = new Set<string>();
 	/** 晋升那一行的原始 partial 结果，只给 TUI 渲染用，不进 transcript。 */
@@ -191,7 +209,31 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			running: running.filter((job) => job.service !== true).length,
 			services: running.filter((job) => job.service === true).length,
 		});
+		syncHud();
 	};
+
+	/**
+	 * 把在跑清单同步到编辑器下方的 widget。任务表的所有生命周期变化（新建 / 晋升 /
+	 * kill / 结束 / 重绑定）都要经过 `publishActivity()`，所以这里只管「现在画什么」：
+	 * 没有 UI、开关关掉、会话已关闭或 0 个在跑时一律撤掉。
+	 *
+	 * 每次同步都换一个新组件；pi 换 widget 时会 dispose 旧的，1s 刷新定时器不会泄漏。
+	 */
+	function syncHud(): void {
+		const ctx = uiCtx;
+		if (!ctx?.hasUI) return;
+		try {
+			if (!hudOn || closed || runningJobs(jobs).length === 0) {
+				ctx.ui.setWidget(BG_WIDGET_KEY, undefined);
+				return;
+			}
+			ctx.ui.setWidget(BG_WIDGET_KEY, (tui, theme) => createBgWidget(tui, () => bgWidgetData(jobs), theme), {
+				placement: "belowEditor",
+			});
+		} catch {
+			// UI 已经拆掉（shutdown / 非交互）：没有需要显示的，也不必报错。
+		}
+	}
 
 	// 消费者用 hello 请求快照；来源变化时主动发布。
 	onActivityHello(pi, publishActivity);
@@ -208,7 +250,10 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 	pi.on("session_start", (_event, ctx) => {
 		closed = false;
 		sessionCwd = ctx.cwd || process.cwd();
-		budgetMs = readBudgetMs();
+		uiCtx = ctx;
+		const settings = readExtensionSettings<PiBgSettings>(pi, SETTINGS_KEY);
+		budgetMs = readBudgetMs(settings);
+		hudOn = settings.hud !== false;
 		// 只在「不伴随 session_shutdown 的重绑定」路径上有意义（rebindCurrentSession）：
 		// 真正的会话切换会重建扩展实例，任务表本来就是空的。
 		for (let index = jobs.length - 1; index >= 0; index -= 1) {
@@ -229,12 +274,12 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 			job.status = "killed";
 			job.controller.abort();
 		}
-		// closed 为真，publishActivity(true) 仍会发一次归零快照。
+		// closed 为真，publishActivity(true) 仍会发一次归零快照并撑掉 widget。
 		publishActivity(true);
+		uiCtx = undefined;
 	});
 
-	function readBudgetMs(): number {
-		const settings = readExtensionSettings<PiBgSettings>(pi, SETTINGS_KEY);
+	function readBudgetMs(settings: PiBgSettings): number {
 		const seconds = settings.promoteAfterSeconds;
 		if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) {
 			return typeof seconds === "number" && seconds <= 0 ? 0 : DEFAULT_PROMOTE_SECONDS * 1000;
@@ -882,6 +927,7 @@ function snapshot(job: BgJob): BgJobSnapshot {
 		origin: job.origin,
 		label: job.label,
 		status: job.status,
+		service: job.service === true,
 		text: statusText(job),
 		fullOutputPath: job.fullOutputPath,
 		truncation: job.truncation,

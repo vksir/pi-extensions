@@ -14,7 +14,7 @@
  * pi-herdr-agent 拉起的子 agent 照常注册：它有自己的终端，进展行显示在它自己的
  * widget 里，记录写进它自己的会话。
  *
- * settings.json 配置（改后 `/reload` 生效）：
+ * settings.json 的 `extensionSetting.pi-progress`（改后 `/reload` 生效）：
  *   - `enabled`：功能总开关，默认 true；false 时工具、命令、事件全不注册。
  *   - `maxLines`：widget 显示条数，默认 5，取值 1-10；`/progress` 不受影响。
  */
@@ -29,7 +29,7 @@ import {
 } from "./lib/tui/progress-history.ts";
 import { renderProgressWidget, DEFAULT_MAX_PROGRESS_LINES } from "./lib/tui/progress-widget.ts";
 import type { EntryLine } from "./lib/render.ts";
-import { readExtensionSettings } from "./lib/settings.ts";
+import { isExtensionEnabled, readExtensionSettings } from "./lib/settings.ts";
 import { ERROR_PREFIX, piProgressPrompt } from "./prompt/pi-progress.ts";
 
 /** widget 的 key；同一 key 重复设置即覆盖。 */
@@ -44,7 +44,7 @@ const SETTINGS_KEY = "pi-progress";
 const MAX_LINES_LIMIT = 10;
 
 interface PiProgressSettings {
-	/** 功能总开关；默认打开。 */
+	/** 功能总开关；默认打开，显式 false 时不注册任何工具、命令与事件。 */
 	enabled?: boolean;
 	/** widget 显示条数；默认 5，超出 1-10 时按边界处理。 */
 	maxLines?: number;
@@ -148,6 +148,8 @@ function failure(message: string) {
 }
 
 export default function progressExtension(pi: ExtensionAPI): void {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
+
 	let initialized = false;
 	let active = false;
 

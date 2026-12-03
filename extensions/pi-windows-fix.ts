@@ -11,10 +11,12 @@
 import { tmpdir } from "node:os";
 import { normalize } from "node:path";
 import { isToolCallEventType, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isExtensionEnabled } from "./lib/settings.ts";
 
 const IS_WINDOWS = process.platform === "win32";
 const TEMP_DIR = tmpdir();
 const PATH_TOOLS = new Set(["write", "read", "edit", "grep", "find", "ls"]);
+const SETTINGS_KEY = "pi-windows-fix";
 
 // ─── 路径与命令修复 ───
 
@@ -33,6 +35,7 @@ function fixBashCommand(command: string): string {
 
 export default function (pi: ExtensionAPI) {
 	if (!IS_WINDOWS) return;
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
 
 	pi.on("tool_call", (event) => {
 		if (PATH_TOOLS.has(event.toolName)) {

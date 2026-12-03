@@ -9,12 +9,15 @@
  *
  * settings.json(全局 ~/.pi/agent/settings.json 或项目 .pi/settings.json):
  * {
- *   "pi-skill-visibility": {
- *     "hidden": [
- *       "herdr",                 // 精确名称(大小写不敏感)
- *       "code-*",                // 通配名称,支持 * ? [abc] {a,b}
- *       "skills/engineering/*"   // 路径模式
- *     ]
+ *   "extensionSetting": {
+ *     "pi-skill-visibility": {
+ *       "enabled": true,
+ *       "hidden": [
+ *         "herdr",                 // 精确名称(大小写不敏感)
+ *         "code-*",                // 通配名称,支持 * ? [abc] {a,b}
+ *         "skills/engineering/*"   // 路径模式
+ *       ]
+ *     }
  *   }
  * }
  *
@@ -38,14 +41,16 @@
 import { dirname, relative } from "node:path";
 import { minimatch } from "minimatch";
 import type { ExtensionAPI, Skill } from "@earendil-works/pi-coding-agent";
-import { readExtensionSettings, readStringArray } from "./lib/settings.ts";
+import { isExtensionEnabled, readExtensionSettings, readStringArray } from "./lib/settings.ts";
 
 // ─── 配置 ───
 
 const SETTINGS_KEY = "pi-skill-visibility";
 
-/** settings.json 中 "pi-skill-visibility" 键下的扩展配置 */
+/** settings.json 中 extensionSetting."pi-skill-visibility" 下的扩展配置 */
 interface PiSkillVisibilitySettings {
+	/** 总开关；默认 true，显式 false 时不注册事件。 */
+	enabled?: boolean;
 	/** 不进入系统提示词的 skill 条目:精确名称或 glob 模式 */
 	hidden?: string[];
 }
@@ -116,6 +121,8 @@ function applyVisibility(skills: Skill[], rules: HiddenRules): void {
 // ─── 扩展入口 ───
 
 export default function (pi: ExtensionAPI) {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
+
 	pi.on("before_agent_start", (event) => {
 		applyVisibility(event.systemPromptOptions.skills, readHiddenRules(pi));
 	});

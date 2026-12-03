@@ -2,7 +2,7 @@
  * progress 的进展行 —— 编辑器上方的 widget（`ctx.ui.setWidget`）。
  *
  * 展示位置：输入框上方、对话流与编辑器之间；不是 transcript 消息。默认最多 5 行，
- * 条数由 settings 的 `pi-progress.maxLines` 决定；更早的用 `/progress` 看。
+ * 条数由 settings 的 `extensionSetting.pi-progress.maxLines` 决定；更早的用 `/progress` 看。
  * 效果（5 条）：
  *
  *   20:12  Reading the failing test

@@ -97,7 +97,7 @@ const assistant = (text: string): AssistantLike => ({
 });
 
 /** 自动命名默认关闭，需要它的用例显式打开。 */
-const AUTO_NAME_ON = { "pi-title": { autoName: true } };
+const AUTO_NAME_ON = { extensionSetting: { "pi-title": { autoName: true } } };
 
 /** 等若干轮宏任务，让 runAutoName 的链表、renameQueue 与 exec 记录都落地。 */
 async function settle(): Promise<void> {
@@ -683,7 +683,7 @@ test("自动命名：默认关闭，没配 autoName 时不调用模型", async (
 });
 
 test("自动命名：autoName=false 时不调用模型，/name 同步照旧", async () => {
-	const s = await setup({ variant: "app", settings: { "pi-title": { autoName: false } } });
+	const s = await setup({ variant: "app", settings: { extensionSetting: { "pi-title": { autoName: false } } } });
 	try {
 		startFresh(s, "随便说一句");
 		await s.settle();
@@ -704,7 +704,7 @@ test("自动命名：autoNameModel 能解析就用它", async () => {
 	const cheap = { provider: "anthropic", id: "haiku" };
 	const s = await setup({
 		variant: "app",
-		settings: { "pi-title": { autoName: true, autoNameModel: "anthropic/haiku" } },
+		settings: { extensionSetting: { "pi-title": { autoName: true, autoNameModel: "anthropic/haiku" } } },
 		find: (provider, id) => (provider === "anthropic" && id === "haiku" ? cheap : undefined),
 	});
 	try {
@@ -718,7 +718,7 @@ test("自动命名：autoNameModel 能解析就用它", async () => {
 test("自动命名：autoNameModel 解析失败时回落当前会话模型", async () => {
 	const s = await setup({
 		variant: "app",
-		settings: { "pi-title": { autoName: true, autoNameModel: "nope/missing" } },
+		settings: { extensionSetting: { "pi-title": { autoName: true, autoNameModel: "nope/missing" } } },
 		find: () => undefined,
 	});
 	try {

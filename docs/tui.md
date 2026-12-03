@@ -18,9 +18,11 @@
 | `lib/tui/agent-ops.ts` | `agent_ops` 的工具调用行（`renderCall`） |
 | `lib/tui/progress.ts` | `progress` 的工具行：调用行与结果行（`renderCall` / `renderResult`） |
 | `lib/tui/progress-widget.ts` | `progress` 的进展行（`ctx.ui.setWidget`，编辑器上方） |
+| `lib/tui/bg-widget.ts` | pi-bg 的在跑任务清单（`ctx.ui.setWidget`，编辑器下方；服务只用 `◆` 标记，耗时列对齐、每秒刷新） |
 | `lib/tui/progress-history.ts` | `/progress` 的结果卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/agent-tree.ts` | `/agent list` 的树卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/bg-info.ts` | `/bg` 与 `/bg show` 的后台任务卡片（`pi.appendEntry` + `registerEntryRenderer`） |
+| `lib/tui/extension-setting.ts` | `/extension-setting` 的设置面板（编辑器位置的 dialog，仿内置 `/settings`；`ctx.ui.custom`） |
 | `lib/tui/note.ts` | transcript 里的单行备注（entry 渲染器） |
 
 扩展文件（`extensions/pi-*.ts`）只做三件事：**注册渲染器、收集数据、把数据交给 tui 模块**。扩展文件里不应该出现 `new Box(`、`new Text(`、`truncateToWidth(`、`visibleWidth(`；出现了就说明该搬进 `lib/tui/`。

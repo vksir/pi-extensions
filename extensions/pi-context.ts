@@ -20,7 +20,9 @@ import { join } from "node:path";
 import { getCurrentSystemMessage, getCurrentTools, getSystemMessageText } from "@earendil-works/pi-ai";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { errorMessage } from "./lib/errors.ts";
+import { isExtensionEnabled } from "./lib/settings.ts";
 
+const SETTINGS_KEY = "pi-context";
 const OUT_DIR = join(getAgentDir(), "pi-context");
 const PROMPT_FILE = join(OUT_DIR, "system-prompt.md");
 const TOOLS_FILE = join(OUT_DIR, "tools.md");
@@ -237,6 +239,8 @@ function toolsMarkdown(payload: unknown, messages: TranscriptMessages | undefine
 // ─── 扩展入口 ───
 
 export default function (pi: ExtensionAPI) {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
+
 	let pending = false;
 	// 最近一次请求的 transcript：provider 从它的 system 消息读提示词与工具声明。
 	let transcript: TranscriptMessages | undefined;

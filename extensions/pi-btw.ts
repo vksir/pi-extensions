@@ -24,9 +24,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { errorMessage } from "./lib/errors.ts";
 import { createTabLauncher, inHerdrEnv } from "./lib/herdr.ts";
+import { isExtensionEnabled } from "./lib/settings.ts";
 import { snapshotAtTurnBoundary } from "./lib/session-snapshot.ts";
 
+const SETTINGS_KEY = "pi-btw";
+
 export default function (pi: ExtensionAPI) {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
 	if (!inHerdrEnv()) return;
 	const launcher = createTabLauncher((command, args) => pi.exec(command, args));
 	if (!launcher) return; // 防御：inHerdrEnv 为真时 launcher 必在

@@ -32,7 +32,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { createActivityView } from "./lib/activity.ts";
 import { fitTitle, runAutoName, sanitizeTitle } from "./lib/auto-name.ts";
 import { createTabRenamer, inHerdrApp, inHerdrEnv, inSubAgentProcess } from "./lib/herdr.ts";
-import { readExtensionSettings } from "./lib/settings.ts";
+import { isExtensionEnabled, readExtensionSettings } from "./lib/settings.ts";
 import { basename } from "./lib/text.ts";
 import { piTitlePrompt } from "./prompt/pi-title.ts";
 
@@ -115,6 +115,8 @@ const SETTINGS_KEY = "pi-title";
 const AUTO_NAME_MAX_TOKENS = 1024;
 
 interface PiTitleSettings {
+	/** 总开关；默认 true，显式 false 时不注册任何事件。 */
+	enabled?: boolean;
 	/** herdr app 里按首条消息自动命名 tab；默认关闭，必须显式设为 true。 */
 	autoName?: boolean;
 	/** 生成标题用的模型 `provider/id`；缺失或解析失败时用当前会话模型。 */
@@ -180,6 +182,8 @@ async function generateAutoName(
 // ─── 扩展入口 ───
 
 export default function (pi: ExtensionAPI) {
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
+
 	// herdr 环境下不注册动画事件，避免修改窗口标题（旧 herdr 或 herdr app 任一即算）。
 	if (inHerdrEnv()) {
 		// 两代 herdr 都支持更名（寻址差异见 lib/herdr.ts）；两套 env 都缺失时

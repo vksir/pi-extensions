@@ -41,10 +41,11 @@ function setup(settings: Record<string, unknown>) {
 		on: (event: string, handler: Handler) => {
 			handlers[event] = handler;
 		},
-		getSettings: () => settings,
+		getSettings: () => ({ extensionSetting: settings }),
 	} as unknown as ExtensionAPI;
 	visibilityExtension(pi);
 	return {
+		handlers,
 		fire(skills: Skill[]) {
 			const event: BeforeAgentStartEvent = { systemPromptOptions: { skills } };
 			handlers["before_agent_start"](event, {});
@@ -52,6 +53,11 @@ function setup(settings: Record<string, unknown>) {
 		},
 	};
 }
+
+test("enabled: false 时连 before_agent_start 都不注册", () => {
+	const { handlers } = setup({ "pi-skill-visibility": { enabled: false, hidden: ["herdr"] } });
+	assert.equal(handlers["before_agent_start"], undefined);
+});
 
 test("hidden 列表中的 skill 被置位 disableModelInvocation,其余不受影响", () => {
 	const { fire } = setup({ "pi-skill-visibility": { hidden: ["herdr"] } });
