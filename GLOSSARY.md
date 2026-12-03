@@ -7,7 +7,7 @@
 ### 扩展设置（pi-extension-setting）
 
 **扩展设置 (extension setting)**：
-settings.json 里的 `extensionSetting.<扩展名>` 段，键名与扩展文件名一致（如 `pi-bg`、`pi-skill-visibility`）。每个扩展都有 `enabled` 总开关，其余键由各扩展自己解释；`/extension-setting` 是唯一修改入口（交互式菜单）。旧顶层键仍可读，但新配置只写这里。
+settings.json 里的 `extensionSetting.<扩展名>` 段，键名与扩展文件名一致（如 `pi-bg`、`pi-skill-visibility`）。每个扩展都有 `enabled` 总开关，其余键由各扩展自己解释；`/extension-setting` 是唯一修改入口（二级设置面板）。只读这里，旧顶层键（`pi-bg`、`pi-title` …）不再兼容。
 _Avoid_: 插件配置、extensions 配置
 
 **总开关 (enabled)**：

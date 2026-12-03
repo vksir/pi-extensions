@@ -135,36 +135,45 @@ test("命令只打开自定义 dialog，不调用 select / input / editor，也�
 	assert.equal(fake.calls.select + fake.calls.input + fake.calls.editor, 0);
 });
 
-test("面板使用英文，且只显示设置项", async () => {
+test("两级面板都使用英文", async () => {
 	const fake = setup();
 	await run(fake);
-	const text = plain(fake.dialog!.render(80));
+	const first = plain(fake.dialog!.render(80));
+	assert.match(first, /pi-bg/);
+	assert.match(first, /enabled/);
+	assert.doesNotMatch(first, /[\u3400-\u9fff]/, "一级 UI 里不应出现中文");
 
-	assert.match(text, /pi-bg/);
-	assert.match(text, /Promote after \(seconds\)/);
-	assert.match(text, /HUD/);
-	assert.match(text, /enabled/);
-	assert.doesNotMatch(text, /[\u3400-\u9fff]/, "UI 里不应出现中文");
+	fake.dialog!.handleInput("\x1b[B"); // pi-bg
+	fake.dialog!.handleInput("\r");
+	const second = plain(fake.dialog!.render(80));
+	assert.match(second, /Enabled/);
+	assert.match(second, /Promote after \(seconds\)/);
+	assert.match(second, /HUD/);
+	assert.doesNotMatch(second, /[\u3400-\u9fff]/, "二级 UI 里不应出现中文");
 });
 
-test("Enter 循环 total switch，值写入 extensionSetting", async () => {
+test("二级菜单切换 total switch，立即写入并在返回后更新一级摘要", async () => {
 	const fake = setup();
 	await run(fake);
-	fake.dialog!.handleInput("\r");
+	fake.dialog!.handleInput("\r"); // 进入 pi-balance
+	fake.dialog!.handleInput("\r"); // Enabled: true -> false
 
 	assert.deepEqual(readSettings().extensionSetting["pi-balance"], { enabled: false });
+
+	fake.dialog!.handleInput("\x1b"); // 返回一级
 	assert.match(plain(fake.dialog!.render(80)), /pi-balance\s+disabled/);
 });
 
-test("数值子菜单：预填当前值、光标在末尾，回车保存", async () => {
+test("数值子菜单：预填当前值、光标在末尾，回车立即保存", async () => {
 	const fake = setup({ extensionSetting: { "pi-bg": { promoteAfterSeconds: 180 } } });
 	await run(fake);
 
-	fake.dialog!.handleInput("\x1b[B"); // pi-bg enabled
-	fake.dialog!.handleInput("\x1b[B"); // pi-bg · Promote after
+	fake.dialog!.handleInput("\x1b[B"); // pi-bg
+	fake.dialog!.handleInput("\r"); // 进入二级
+	fake.dialog!.handleInput("\x1b[B"); // Promote after
 	fake.dialog!.handleInput("\r");
 	const submenu = plain(fake.dialog!.render(80));
-	assert.match(submenu, /pi-bg · Promote after \(seconds\)/);
+	assert.match(submenu, /Promote after \(seconds\)/);
 	assert.match(submenu, /Enter to save/);
 
 	for (const key of ["\x7f", "\x7f", "\x7f", "9", "0", "\r"]) fake.dialog!.handleInput(key);
@@ -175,8 +184,9 @@ test("数值子菜单：非法值留在子菜单并显示英文错误", async ()
 	const fake = setup();
 	await run(fake);
 
-	fake.dialog!.handleInput("\x1b[B"); // pi-bg enabled
-	fake.dialog!.handleInput("\x1b[B"); // pi-bg · Promote after
+	fake.dialog!.handleInput("\x1b[B"); // pi-bg
+	fake.dialog!.handleInput("\r"); // 进入二级
+	fake.dialog!.handleInput("\x1b[B"); // Promote after
 	fake.dialog!.handleInput("\r");
 	for (const key of ["\x7f", "\x7f", "\x7f", "a", "b", "c", "\r"]) fake.dialog!.handleInput(key);
 
@@ -189,7 +199,9 @@ test("多行子菜单：逐行编辑 hidden 列表", async () => {
 	const fake = setup();
 	await run(fake);
 
-	for (let index = 0; index < 14; index += 1) fake.dialog!.handleInput("\x1b[B"); // pi-skill-visibility hidden
+	for (let index = 0; index < 9; index += 1) fake.dialog!.handleInput("\x1b[B"); // pi-skill-visibility
+	fake.dialog!.handleInput("\r"); // 进入二级
+	fake.dialog!.handleInput("\x1b[B"); // Hidden skills
 	fake.dialog!.handleInput("\r");
 	const keys = ["h", "e", "r", "d", "r", String.fromCharCode(92), "\r", "c", "o", "d", "e", "-", "*", "\r"];
 	for (const key of keys) fake.dialog!.handleInput(key);
@@ -203,11 +215,12 @@ test("子菜单 Esc 返回且不写文件", async () => {
 	const fake = setup();
 	await run(fake);
 
-	fake.dialog!.handleInput("\x1b[B");
-	fake.dialog!.handleInput("\x1b[B");
-	fake.dialog!.handleInput("\r");
-	fake.dialog!.handleInput("\x1b[27;5;27~"); // 与 tui.select.cancel 同键的兜底
-	fake.dialog!.handleInput("\x1b");
+	fake.dialog!.handleInput("\x1b[B"); // pi-bg
+	fake.dialog!.handleInput("\r"); // 进入二级
+	fake.dialog!.handleInput("\x1b[B"); // Promote after
+	fake.dialog!.handleInput("\r"); // 打开输入子菜单
+	fake.dialog!.handleInput("\x1b"); // 回到二级
+	fake.dialog!.handleInput("\x1b"); // 回到一级
 
 	assert.equal(existsSync(settingsPath), false);
 });
@@ -247,18 +260,14 @@ test("stringList 接受 JSON 数组与逐行文本，[abc] 不被误判成 JSON"
 	assert.deepEqual(parseExtensionSettingValue(field, "[abc]"), { ok: true, value: ["[abc]"] });
 });
 
-test("旧顶层键与嵌套键合并，嵌套优先；disable 兼容为关闭", () => {
+test("只读 extensionSetting：旧顶层键完全忽略", () => {
 	const settings = {
-		"pi-notify": { disable: true, disableInHerdr: true },
+		"pi-notify": { disable: true, disableInHerdr: true, enabled: false },
 		extensionSetting: { "pi-notify": { enabled: true } },
 	};
 	assert.equal(isExtensionEnabledIn(settings, "pi-notify"), true);
-	assert.deepEqual(extensionEntryOf(settings, "pi-notify"), {
-		disable: true,
-		disableInHerdr: true,
-		enabled: true,
-	});
-	assert.equal(isExtensionEnabledIn({ "pi-notify": { disable: true } }, "pi-notify"), false);
+	assert.deepEqual(extensionEntryOf(settings, "pi-notify"), { enabled: true });
+	assert.equal(isExtensionEnabledIn({ "pi-notify": { enabled: false } }, "pi-notify"), true);
 });
 
 test("写全局配置时不会破坏其它 settings 字段，格式为 2 空格 JSON", () => {

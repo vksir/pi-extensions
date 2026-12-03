@@ -3,23 +3,35 @@
  * 外观与内置 `/settings` 一致，不用 `ctx.ui.select` / `input` / `editor`，
  * 因此不会上报 OSC 7501 的 blocked 状态。
  *
- * 展示位置：执行 `/extension-setting` 后替换输入框的完整设置列表。
- * 效果（折叠态即全部内容，超长列表滚动）：
+ * 展示位置：执行 `/extension-setting` 后替换输入框的二级设置列表。
+ * 一级是扩展，二级是该扩展的开关与配置项；任何一次修改都立即写 settings.json。
+ * 效果（一级列表；二级列表在 Enter 后替换同一块区域）：
  *
  *   ╭──────────────────────────────────────────────────────────────╮
  *   │   Type to search                                             │
  *   │                                                              │
+ *   │ → pi-balance                         enabled                 │
  *   │   pi-bg                              enabled                 │
- *   │   pi-bg · Promote after (seconds)    180                     │
- *   │   pi-bg · HUD                        true                    │
  *   │   ...                                                        │
  *   │                                                              │
  *   │   Type to search · Enter/Space to change · Esc to cancel     │
  *   │   Saved to settings.json · /reload to apply                  │
  *   ╰──────────────────────────────────────────────────────────────╯
  *
+ *   二级：
+ *   ╭──────────────────────────────────────────────────────────────╮
+ *   │ pi-bg                                                        │
+ *   │                                                              │
+ *   │ → Enabled                            true                    │
+ *   │   Promote after (seconds)            180                     │
+ *   │   HUD                                true                    │
+ *   │                                                              │
+ *   │   Enter/Space to change · Esc to cancel                      │
+ *   │   Saved to settings.json · /reload to apply                  │
+ *   ╰──────────────────────────────────────────────────────────────╯
+ *
  * 颜色：边框 borderMuted；选中行与值由 `getSettingsListTheme()` 决定；
- * 保存/错误状态 dim / error。交互：SettingsList + 内联输入子菜单，Esc 关闭。
+ * 保存/错误状态 dim / error。交互：两级 SettingsList + 内联输入子菜单，Esc 逐级返回。
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -46,6 +58,9 @@ import { extensionEntryOf, isExtensionEnabledIn } from "../settings.ts";
 const MAX_VISIBLE = 10;
 const STATUS_HINT = "  Changes save to settings.json · /reload to apply";
 const STATUS_SAVED = "  Saved to settings.json · /reload to apply";
+
+type StatusTone = "dim" | "error";
+type SetStatus = (text: string, tone: StatusTone) => void;
 
 interface ValueSubmenuOptions {
 	tui: TUI;
@@ -147,14 +162,8 @@ export interface ExtensionSettingDialogOptions {
 	save: (key: string, field: string, value: unknown) => string | undefined;
 }
 
-interface Bound {
-	spec: ExtensionSettingSpec;
-	field?: ExtensionSettingField;
-}
-
-function displayValue(field: ExtensionSettingField | undefined, value: unknown): string {
-	if (!field) return value === false ? "disabled" : "enabled";
-	return formatExtensionSettingValue(field, value);
+function displayEnabled(value: unknown): string {
+	return value === false ? "disabled" : "enabled";
 }
 
 /** 造出替换编辑器的设置 dialog；扩展只负责注册命令与传数据。 */
@@ -165,9 +174,6 @@ export function createExtensionSettingDialog(options: ExtensionSettingDialogOpti
 class ExtensionSettingDialog extends Container {
 	private readonly list: SettingsList;
 	private readonly status: Text;
-	private readonly bindings = new Map<string, Bound>();
-	private readonly rawValues = new Map<string, unknown>();
-	private readonly items: SettingItem[] = [];
 	private readonly theme: Theme;
 	private readonly tui: TUI;
 	private readonly options: ExtensionSettingDialogOptions;
@@ -178,53 +184,28 @@ class ExtensionSettingDialog extends Container {
 		this.theme = options.theme;
 		this.tui = options.tui;
 
-		for (const spec of options.specs) {
-			const entry = extensionEntryOf(options.settings, spec.key);
-			const enabled = isExtensionEnabledIn(options.settings, spec.key);
-			const enabledId = `${spec.key}#enabled`;
-			this.bindings.set(enabledId, { spec });
-			this.rawValues.set(enabledId, enabled);
-			this.items.push({
-				id: enabledId,
-				label: spec.key,
-				currentValue: displayValue(undefined, enabled),
-				values: ["enabled", "disabled"],
-			});
-
-			for (const field of spec.fields) {
-				const id = `${spec.key}#${field.key}`;
-				this.bindings.set(id, { spec, field });
-				this.rawValues.set(id, entry[field.key]);
-				const item: SettingItem = {
-					id,
-					label: `${spec.key} · ${field.label}`,
-					currentValue: displayValue(field, entry[field.key]),
-				};
-				if (field.kind === "boolean") {
-					item.values = ["true", "false"];
-				} else if (
-					field.kind === "number" &&
-					field.min !== undefined &&
-					field.max !== undefined &&
-					field.max - field.min <= 20
-				) {
-					item.values = Array.from({ length: field.max - field.min + 1 }, (_, index) =>
-						String(field.min! + index),
-					);
-				} else {
-					item.submenu = (_currentValue, finish) =>
-						this.valueSubmenu(spec, field, id, finish);
-				}
-				this.items.push(item);
-			}
-		}
+		const items: SettingItem[] = options.specs.map((spec) => ({
+			id: spec.key,
+			label: spec.key,
+			currentValue: displayEnabled(isExtensionEnabledIn(options.settings, spec.key)),
+			submenu: (_currentValue, finish) =>
+				new ExtensionSubmenu({
+					spec,
+					settings: options.settings,
+					theme: this.theme,
+					tui: this.tui,
+					save: options.save,
+					setStatus: (text, tone) => this.setStatus(text, tone),
+					done: finish,
+				}),
+		}));
 
 		this.status = new Text(this.theme.fg("dim", STATUS_HINT), 0, 0);
 		this.list = new SettingsList(
-			this.items,
-			Math.min(this.items.length, MAX_VISIBLE),
+			items,
+			Math.min(items.length, MAX_VISIBLE),
 			getSettingsListTheme(),
-			(id, newValue) => this.apply(id, newValue),
+			() => undefined,
 			() => options.done(),
 			{ enableSearch: true },
 		);
@@ -239,13 +220,98 @@ class ExtensionSettingDialog extends Container {
 		this.list.handleInput(data);
 	}
 
-	private valueSubmenu(
-		spec: ExtensionSettingSpec,
-		field: ExtensionSettingField,
-		id: string,
-		done: (value?: string) => void,
-	): ValueSubmenu {
-		const raw = this.rawValues.get(id);
+	private setStatus(text: string, tone: StatusTone): void {
+		this.status.setText(this.theme.fg(tone, text));
+		this.tui.requestRender();
+	}
+}
+
+interface ExtensionSubmenuOptions {
+	spec: ExtensionSettingSpec;
+	settings: Record<string, unknown>;
+	theme: Theme;
+	tui: TUI;
+	save: (key: string, field: string, value: unknown) => string | undefined;
+	setStatus: SetStatus;
+	done: (summary: string) => void;
+}
+
+/** 二级列表：一个扩展的 enabled 与所有配置项。修改即写盘。 */
+class ExtensionSubmenu extends Container {
+	private readonly list: SettingsList;
+	private readonly theme: Theme;
+	private readonly tui: TUI;
+	private readonly options: ExtensionSubmenuOptions;
+	private readonly bindings = new Map<string, ExtensionSettingField | null>();
+	private readonly rawValues = new Map<string, unknown>();
+	private readonly items: SettingItem[] = [];
+
+	constructor(options: ExtensionSubmenuOptions) {
+		super();
+		this.options = options;
+		this.theme = options.theme;
+		this.tui = options.tui;
+		const source = extensionEntryOf(options.settings, options.spec.key);
+		const enabled = isExtensionEnabledIn(options.settings, options.spec.key);
+
+		this.bindings.set("enabled", null);
+		this.rawValues.set("enabled", enabled);
+		this.items.push({
+			id: "enabled",
+			label: "Enabled",
+			currentValue: enabled ? "true" : "false",
+			values: ["true", "false"],
+		});
+
+		for (const field of options.spec.fields) {
+			this.bindings.set(field.key, field);
+			this.rawValues.set(field.key, source[field.key]);
+			const item: SettingItem = {
+				id: field.key,
+				label: field.label,
+				currentValue: formatExtensionSettingValue(field, source[field.key]),
+			};
+			if (field.kind === "boolean") {
+				item.values = ["true", "false"];
+			} else if (
+				field.kind === "number" &&
+				field.min !== undefined &&
+				field.max !== undefined &&
+				field.max - field.min <= 20
+			) {
+				item.values = Array.from({ length: field.max - field.min + 1 }, (_, index) =>
+					String(field.min! + index),
+				);
+			} else {
+				item.submenu = (_currentValue, finish) => this.valueSubmenu(field, finish);
+			}
+			this.items.push(item);
+		}
+
+		this.list = new SettingsList(
+			this.items,
+			Math.min(this.items.length, MAX_VISIBLE),
+			getSettingsListTheme(),
+			(id, newValue) => this.apply(id, newValue),
+			() => options.done(this.summary()),
+			{ enableSearch: false },
+		);
+
+		this.addChild(new Text(this.theme.bold(this.theme.fg("accent", options.spec.key)), 0, 0));
+		this.addChild(new Spacer(1));
+		this.addChild(this.list);
+	}
+
+	handleInput(data: string): void {
+		this.list.handleInput(data);
+	}
+
+	private summary(): string {
+		return displayEnabled(this.rawValues.get("enabled"));
+	}
+
+	private valueSubmenu(field: ExtensionSettingField, done: (value?: string) => void): ValueSubmenu {
+		const raw = this.rawValues.get(field.key);
 		const multiline = field.kind === "stringList";
 		const value = multiline
 			? (Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : []).join("\n")
@@ -258,7 +324,7 @@ class ExtensionSettingDialog extends Container {
 		return new ValueSubmenu({
 			tui: this.tui,
 			theme: this.theme,
-			title: `${spec.key} · ${field.label}`,
+			title: field.label,
 			value,
 			placeholder: field.placeholder,
 			multiline,
@@ -271,49 +337,43 @@ class ExtensionSettingDialog extends Container {
 	}
 
 	private apply(id: string, newValue: string): void {
-		const bound = this.bindings.get(id);
-		if (!bound) return;
+		const field = this.bindings.get(id);
+		if (field === undefined) return;
 
 		let value: unknown;
-		if (!bound.field) {
-			value = newValue === "enabled";
-		} else if (bound.field.kind === "boolean") {
+		if (field === null) {
+			value = newValue === "true";
+		} else if (field.kind === "boolean") {
 			value = newValue === "true";
 		} else {
-			const parsed = parseExtensionSettingValue(bound.field, newValue);
+			const parsed = parseExtensionSettingValue(field, newValue);
 			if (!parsed.ok) {
-				this.setStatus(`  ${parsed.error}`, "error");
-				this.revert(id);
+				this.options.setStatus(`  ${parsed.error}`, "error");
+				this.revert(id, field);
 				return;
 			}
 			value = parsed.remove ? undefined : parsed.value;
 		}
 
-		const error = this.options.save(bound.spec.key, bound.field?.key ?? "enabled", value);
+		const error = this.options.save(this.options.spec.key, field?.key ?? "enabled", value);
 		if (error) {
-			this.setStatus(`  ${error}`, "error");
-			this.revert(id);
+			this.options.setStatus(`  ${error}`, "error");
+			this.revert(id, field);
 			return;
 		}
 
 		this.rawValues.set(id, value);
 		const item = this.items.find((candidate) => candidate.id === id)!;
-		item.currentValue = displayValue(bound.field, value);
+		item.currentValue = field === null ? String(value === true) : formatExtensionSettingValue(field, value);
 		this.list.updateValue(id, item.currentValue);
-		this.setStatus(STATUS_SAVED, "dim");
+		this.options.setStatus(STATUS_SAVED, "dim");
 	}
 
-	private revert(id: string): void {
-		const bound = this.bindings.get(id)!;
+	private revert(id: string, field: ExtensionSettingField | null): void {
 		const item = this.items.find((candidate) => candidate.id === id)!;
-		item.currentValue = displayValue(bound.field, this.rawValues.get(id));
+		const raw = this.rawValues.get(id);
+		item.currentValue = field === null ? String(raw === true) : formatExtensionSettingValue(field, raw);
 		this.list.updateValue(id, item.currentValue);
 		this.tui.requestRender();
 	}
-
-	private setStatus(text: string, tone: "dim" | "error"): void {
-		this.status.setText(this.theme.fg(tone, text));
-		this.tui.requestRender();
-	}
-
 }

@@ -11,7 +11,7 @@
  *
  * 加载阶段 `pi.getSettings()` 还不可用（action 方法只在 runner 绑定后可用），但
  * 「关掉扩展」必须发生在注册工具/命令之前，所以这里退化为直接读 settings.json。
- * 旧版的顶层键（`pi-bg`、`pi-title` …）仍作为兼容读取，嵌套键优先。
+ * 旧版顶层键（`pi-bg`、`pi-title` …）不再读取；配置只能写在 `extensionSetting` 下。
  */
 
 import { join } from "node:path";
@@ -51,13 +51,6 @@ export function readSettingsFiles(): Record<string, unknown> {
 	const project = readJsonSettings(join(process.cwd(), CONFIG_DIR_NAME, "settings.json"));
 	const merged: Record<string, unknown> = { ...global, ...project };
 
-	// 顶层对象深合并一层：旧版扩展配置（如 `pi-bg`）全局与项目各写一半时不能丢字段。
-	for (const [key, value] of Object.entries(global)) {
-		const globalRecord = asRecord(value);
-		const projectRecord = asRecord(project[key]);
-		if (globalRecord && projectRecord) merged[key] = { ...globalRecord, ...projectRecord };
-	}
-
 	const globalRoot = asRecord(global[EXTENSION_SETTINGS_KEY]);
 	const projectRoot = asRecord(project[EXTENSION_SETTINGS_KEY]);
 	if (globalRoot || projectRoot) {
@@ -72,12 +65,10 @@ export function readSettingsFiles(): Record<string, unknown> {
 	return merged;
 }
 
-/** 从一份 settings 快照里取某个扩展的配置；旧顶层键与嵌套键合并，嵌套优先。 */
+/** 从一份 settings 快照里取某个扩展的配置；只认 `extensionSetting.<key>`。 */
 export function extensionEntryOf(settings: Record<string, unknown>, key: string): Record<string, unknown> {
 	const nestedRoot = asRecord(settings[EXTENSION_SETTINGS_KEY]);
-	const nested = asRecord(nestedRoot?.[key]);
-	const legacy = asRecord(settings[key]);
-	return mergeRecords(legacy, nested) ?? {};
+	return asRecord(nestedRoot?.[key]) ?? {};
 }
 
 /**
@@ -99,14 +90,10 @@ export function readExtensionSettings<T extends object>(pi: ExtensionAPI, key: s
 }
 
 /**
- * 扩展总开关：显式 `enabled: false` 关闭。兼容 pi-notify 旧键 `disable: true`，
- * 两者同时存在时以 `enabled` 为准。
+ * 扩展总开关：只在 `extensionSetting.<key>.enabled` 显式为 false 时关闭。
  */
 export function isExtensionEnabledIn(settings: Record<string, unknown>, key: string): boolean {
-	const entry = extensionEntryOf(settings, key);
-	if (entry.enabled === false) return false;
-	if (entry.enabled === undefined && entry.disable === true) return false;
-	return true;
+	return extensionEntryOf(settings, key).enabled !== false;
 }
 
 /** `isExtensionEnabledIn` 的 pi 包装；可在扩展加载阶段调用。 */

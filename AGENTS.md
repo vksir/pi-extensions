@@ -3,7 +3,7 @@
 ### 项目规范
 
 - 模型可见文案（如系统提示词、工具描述、工具返回等）一律集中放在 `extensions/prompt/`，按扩展区分文件，必须用英文。
-- 扩展配置统一放在 settings.json 的 `extensionSetting.<扩展名>.<键>` 下（如 `extensionSetting.pi-bg.hud`），所有扩展都必须支持 `enabled` 总开关。新增或修改配置项时，同步更新 `extensions/lib/extension-settings.ts` 的清单，供 `/extension-setting` 展示与修改。
+- 扩展配置统一放在 settings.json 的 `extensionSetting.<扩展名>.<键>` 下（如 `extensionSetting.pi-bg.hud`），所有扩展都必须支持 `enabled` 总开关。只从 `extensionSetting` 读取，不兼容旧的顶层键。新增或修改配置项时，同步更新 `extensions/lib/extension-settings.ts` 的清单，供 `/extension-setting` 展示与修改。
 - `/extension-setting` 的 UI 文案一律英文，外观对齐内置 `/settings`；必须用 `ctx.ui.custom` 自建组件，不用 `ctx.ui.select` / `input` / `editor`（这些会向终端上报 OSC 7501 blocked）。
 - 载体选择、文案规范与检查清单见 `extensions/prompt/README.md`。
 - 改动提示词时，动手前必须按 `docs/prompt-review.md` 的格式出一版前后对比表，审过再改。

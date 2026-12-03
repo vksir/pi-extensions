@@ -230,7 +230,7 @@ function writeGlobalSettings(settings: Record<string, unknown>): string {
 
 /**
  * 写入全局 settings.json 的 `extensionSetting.<key>.<field>`。
- * `undefined` 表示删除该键；同时清掉旧顶层键里的同名字段，避免旧值继续生效。
+ * `undefined` 表示删除该键；旧顶层键不再读取，也不在这里改动。
  */
 export function writeGlobalExtensionField(key: string, field: string, value: unknown): string {
 	const settings = readGlobalSettingsForWrite();
@@ -239,11 +239,6 @@ export function writeGlobalExtensionField(key: string, field: string, value: unk
 
 	if (value === undefined) {
 		delete entry[field];
-		const legacy = asRecord(settings[key]);
-		if (legacy) {
-			delete legacy[field];
-			if (Object.keys(legacy).length === 0) delete settings[key];
-		}
 	} else {
 		entry[field] = value;
 	}

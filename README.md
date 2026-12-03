@@ -46,9 +46,9 @@ node --test tests/*.test.ts
 }
 ```
 
-`/extension-setting` 打开与 `/settings` 同款的设置面板：直接列出所有扩展的开关与配置项，`Enter` / `Space` 切换或循环取值，字符串/数字项进入输入子菜单，`Esc` 退出。面板文案全英文，保存后 `/reload` 生效；打开面板不会上报 OSC 7501 的 blocked 状态。
+`/extension-setting` 打开与 `/settings` 同款的二级设置面板：一级列出所有扩展，`Enter` 进入二级；二级是该扩展的开关与配置项，`Enter` / `Space` 切换或循环取值，字符串/数字项进入输入子菜单，每次修改立即写入 settings.json。`Esc` 逐级返回并关闭。面板文案全英文，改后 `/reload` 生效；打开面板不会上报 OSC 7501 的 blocked 状态。
 
-写入全局 `~/.pi/agent/settings.json`（或 `PI_CODING_AGENT_DIR` 指向的目录）；配置在扩展加载阶段读取，改后 `/reload` 生效。项目 `.pi/settings.json` 也可以手写同样的结构，项目值覆盖全局值。旧版顶层键（`pi-bg`、`pi-title` 等）仍可读，但新配置请只写 `extensionSetting`。`pi-extension-setting` 本身也能关闭；关闭后需要手动改 settings.json 把 `extensionSetting.pi-extension-setting.enabled` 改回 true 或删掉该键。
+写入全局 `~/.pi/agent/settings.json`（或 `PI_CODING_AGENT_DIR` 指向的目录）；配置在扩展加载阶段读取，改后 `/reload` 生效。项目 `.pi/settings.json` 也可以手写同样的结构，项目值覆盖全局值。只读 `extensionSetting`，旧版顶层键（`pi-bg`、`pi-title` 等）不再兼容，需要手动迁移。`pi-extension-setting` 本身也能关闭；关闭后需要手动改 settings.json 把 `extensionSetting.pi-extension-setting.enabled` 改回 true 或删掉该键。
 
 `/balance codex` 需要先通过 `/login openai-codex` 登录 ChatGPT Plus/Pro 订阅。`/balance opencode` 查 OpenCode Go 的 5 小时/周/月额度，需要先配置 `opencode-go` 的 API Key。
 

@@ -1062,9 +1062,9 @@ test("extensionSetting.pi-bg.enabled 为 false 时不注册任何工具、命令
 	assert.equal(fake.handlers.size, 0);
 });
 
-test("旧顶层 pi-bg 键仍作为兼容读取", () => {
+test("旧顶层 pi-bg 键不再读取", () => {
 	const fake = fakePi();
-	fake.settings[SETTINGS_KEY] = { hud: false };
+	fake.settings[SETTINGS_KEY] = { enabled: false, hud: false };
 	registerPiBg(fake.pi, stubCodemode([]), { createBash: () => stubBash() });
 	fake.handlers.get("session_start")?.(
 		{ type: "session_start" },
@@ -1078,7 +1078,7 @@ test("旧顶层 pi-bg 键仍作为兼容读取", () => {
 			},
 		},
 	);
-	assert.ok(fake.tools.has("bash_bg"));
+	assert.ok(fake.tools.has("bash_bg"), "旧顶层 enabled: false 不应关掉扩展");
 });
 
 test("pi-bg.hud 为 false 时不挂 widget", async () => {
