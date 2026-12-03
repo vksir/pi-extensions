@@ -15,7 +15,6 @@
  *   │   ...                                                        │
  *   │                                                              │
  *   │   Type to search · Enter/Space to change · Esc to cancel     │
- *   │   Saved to settings.json · /reload to apply                  │
  *   ╰──────────────────────────────────────────────────────────────╯
  *
  *   二级：
@@ -27,11 +26,10 @@
  *   │   HUD                                true                    │
  *   │                                                              │
  *   │   Enter/Space to change · Esc to cancel                      │
- *   │   Saved to settings.json · /reload to apply                  │
  *   ╰──────────────────────────────────────────────────────────────╯
  *
- * 颜色：边框 borderMuted；选中行与值由 `getSettingsListTheme()` 决定；
- * 保存/错误状态 dim / error。交互：两级 SettingsList + 内联输入子菜单，Esc 逐级返回。
+ * 颜色：边框 borderMuted；选中行与值由 `getSettingsListTheme()` 决定；错误状态 error。
+ * 交互：两级 SettingsList + 内联输入子菜单，Esc 逐级返回。
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -56,9 +54,6 @@ import {
 import { extensionEntryOf, isExtensionEnabledIn } from "../settings.ts";
 
 const MAX_VISIBLE = 10;
-const STATUS_HINT = "  Changes save to settings.json · /reload to apply";
-const STATUS_SAVED = "  Saved to settings.json · /reload to apply";
-
 type StatusTone = "dim" | "error";
 type SetStatus = (text: string, tone: StatusTone) => void;
 
@@ -200,7 +195,7 @@ class ExtensionSettingDialog extends Container {
 				}),
 		}));
 
-		this.status = new Text(this.theme.fg("dim", STATUS_HINT), 0, 0);
+		this.status = new Text("", 0, 0);
 		this.list = new SettingsList(
 			items,
 			Math.min(items.length, MAX_VISIBLE),
@@ -366,7 +361,7 @@ class ExtensionSubmenu extends Container {
 		const item = this.items.find((candidate) => candidate.id === id)!;
 		item.currentValue = field === null ? String(value === true) : formatExtensionSettingValue(field, value);
 		this.list.updateValue(id, item.currentValue);
-		this.options.setStatus(STATUS_SAVED, "dim");
+		this.options.setStatus("", "dim");
 	}
 
 	private revert(id: string, field: ExtensionSettingField | null): void {
