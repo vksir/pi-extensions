@@ -550,8 +550,12 @@ test("reply reminder renders in the transcript", async () => {
 	const renderer = pi.messageRenderers.get("agent-reply-reminder");
 	assert.ok(renderer);
 
+	const painted: string[] = [];
 	const theme = {
-		fg: (_token: string, text: string) => text,
+		fg: (token: string, text: string) => {
+			painted.push(`${token}:${text}`);
+			return text;
+		},
 		bg: (_token: string, text: string) => text,
 		bold: (text: string) => text,
 	};
@@ -568,6 +572,9 @@ test("reply reminder renders in the transcript", async () => {
 	const lines = card.render(80).map((line) => line.trim());
 	assert.ok(lines.some((line) => line.includes("reply_reminder")));
 	assert.ok(lines.some((line) => line.includes("asker (aaaa)")));
+	// 头行的状态短语与 agent_message 的 `← 名字 (id)` 同色，不用更暗的 dim。
+	assert.ok(painted.includes("muted:↻ still owes a reply"));
+	assert.ok(!painted.some((entry) => entry.startsWith("dim:")));
 });
 
 test("agent message card expands on left click, and ctrl+o overrides it", async () => {

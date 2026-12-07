@@ -36,8 +36,8 @@
 | 类别 | token | 默认深色主题 |
 |---|---|---|
 | 出站：工具调用头行的**工具名**（`agent` / `agent_ops` / `cron` / `bash_bg` / `codemode_bg` / `bg_ops`） | `toolTitle` + 加粗 | 默认前景色（白） |
-| 回传：消息卡片的类型标签（`agent_message` / `bg_job` / `cron`，紫底 `customMessageBg`） | `toolTitle` + 加粗 | 白 |
-| 名字、id、参数、正文 | `muted` | 灰 |
+| 回传：消息卡片的类型标签（`agent_message` / `reply_reminder` / `bg_job` / `cron`，紫底 `customMessageBg`） | `toolTitle` + 加粗 | 白 |
+| 名字、id、参数、正文、卡片头行的方向/状态短语（`← 名字 (id)`、`↻ still owes a reply`） | `muted` | 灰 |
 | 次级信息（类型、时间、折叠提示） | `dim` | 淡灰 |
 | 失败、异常 | `error` | 红 |
 
