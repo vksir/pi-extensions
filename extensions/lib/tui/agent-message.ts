@@ -28,6 +28,9 @@ import type { AgentMessageType } from "../agent-protocol.ts";
 /** 自定义消息类型；会话文件里的 customType 也是它。 */
 export const AGENT_MESSAGE = "pi-herdr-agent";
 
+/** 卡片头行显示的标签；催回信卡片（`reply-reminder.ts`）共用它，两处标签不会走散。 */
+export const AGENT_MESSAGE_LABEL = "agent_message";
+
 /** 折叠时最多显示几行正文。 */
 export const COLLAPSED_LINES = 4;
 
@@ -118,7 +121,7 @@ export const agentMessageRenderer: MessageRenderer<AgentMessageDetails> = (messa
 	const who = details?.name ? `${details.name} (${from})` : from;
 	const kind = details?.type ?? "ask";
 
-	const label = theme.fg("toolTitle", theme.bold("agent_message"));
+	const label = theme.fg("toolTitle", theme.bold(AGENT_MESSAGE_LABEL));
 	const head = `${label}  ${theme.fg("muted", `← ${who}`)}${theme.fg("dim", ` · ${kind}`)}`;
 	const bodyLines = body ? body.split("\n") : [];
 	const hint = options.keyHint("app.tools.expand", "to expand");

@@ -570,11 +570,13 @@ test("reply reminder renders in the transcript", async () => {
 	);
 	assert.ok(card);
 	const lines = card.render(80).map((line) => line.trim());
-	assert.ok(lines.some((line) => line.includes("reply_reminder")));
+	assert.ok(lines.some((line) => line.includes("agent_message")));
 	assert.ok(lines.some((line) => line.includes("asker (aaaa)")));
-	// 头行的状态短语与 agent_message 的 `← 名字 (id)` 同色，不用更暗的 dim。
+	// 与 agent_message 卡片同一个标签（同字同色），头行的状态短语也不用更暗的 dim。
+	assert.ok(painted.includes("toolTitle:agent_message"));
 	assert.ok(painted.includes("muted:↻ still owes a reply"));
 	assert.ok(!painted.some((entry) => entry.startsWith("dim:")));
+	assert.ok(!painted.some((entry) => entry.includes("reply_reminder")));
 });
 
 test("agent message card expands on left click, and ctrl+o overrides it", async () => {

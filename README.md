@@ -316,7 +316,7 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 约束：
 
 - **派发**：收到 agent 消息一律原样交给 pi：空闲就起一轮，忙就按 pi 的 steering / follow-up 模式插进当前轮；扩展不吞消息、不排队、不合并。收工时如果自己还欠着 `ask` 的回信：先用 `agent_before_settle` 提醒自己一次并续一轮，仍不回就给对方补一条 `type="notice"`。设计取舍见 [ADR-0012](docs/adr/0012-agent-replies-are-sends.md)、[ADR-0013](docs/adr/0013-inbound-messages-are-inserted-not-queued.md) 与 [ADR-0016](docs/adr/0016-reply-duty-and-event-driven-ledger.md)。
-- **等回信**：发出的 `ask` 记一笔（同一目标一条）；收到任意一条 `reply` 或对方的 `notice` 就整笔销掉；`send` 是单向消息，不记账。A 只订阅 hc 事件，不轮询：`blocked` / `error` 发提醒，`finished` / `removed` 核一次并补 `It exited without replying.`；`idle` / `done` 的停住提醒归对方自己（`agent_before_settle`）。收工前的催回信在 TUI 里显示为 `reply_reminder` 卡片；通知先发成功再销账，发不出去留账，等下一次事件再试。
+- **等回信**：发出的 `ask` 记一笔（同一目标一条）；收到任意一条 `reply` 或对方的 `notice` 就整笔销掉；`send` 是单向消息，不记账。A 只订阅 hc 事件，不轮询：`blocked` / `error` 发提醒，`finished` / `removed` 核一次并补 `It exited without replying.`；`idle` / `done` 的停住提醒归对方自己（`agent_before_settle`）。收工前的催回信在 TUI 里显示为一张 `agent_message  ↻ still owes a reply` 卡片（标签与普通消息卡片同字同色）；通知先发成功再销账，发不出去留账，等下一次事件再试。
 - **空闲销毁**：子 agent 在 settle 之后开始计时，安静满 `destroy_time`（默认 180 秒）就自己 `ctx.shutdown()`，pi 退出后 hc 按 `rm: true` 删掉终端；会话文件仍在磁盘上，按 id `resume` 就能回来。`0` 表示永不销毁。
 - 只有「安静」才计时：没有 bg（任务或 service）、没有 cron 排期、没有活着的子终端。任何新入站（`send` / 人打字 / cron 投递）立即清零。
 - 每 30 秒一拍检查，销毁最多迟到一拍；`hc.list` 读不到时按「忙」处理。一个 `destroy_time: 0` 的子 agent 会永久钉住父 agent（父永远有子），要收尾就用 `kill` 或删 cron。

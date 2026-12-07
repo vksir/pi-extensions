@@ -11,7 +11,7 @@
 | 文件 | 展示位置 |
 |---|---|
 | `lib/tui/agent-message.ts` | transcript 里的自定义消息卡片（`pi.sendMessage` + `registerMessageRenderer`） |
-| `lib/tui/reply-reminder.ts` | 收工前催回信的提醒卡片（`agent_before_settle` 的 `custom_message` + `registerMessageRenderer`） |
+| `lib/tui/reply-reminder.ts` | 收工前催回信的提醒卡片（`agent_before_settle` 的 `custom_message` + `registerMessageRenderer`）；头行标签与 `agent_message` 卡片同字同色 |
 | `lib/tui/bg-message.ts` | pi-bg 的完成消息卡片（`pi.sendMessage` + `registerMessageRenderer`） |
 | `lib/tui/bg-tools.ts` | `bash_bg` / `codemode_bg` / `bg_ops` 的调用行与结果行（`renderCall` / `renderResult`） |
 | `lib/tui/visual-tail.ts` | 尾部预览组件：与内置 bash 工具结果同款的折叠（最后 5 个视觉行 + 展开提示） |
@@ -36,7 +36,7 @@
 | 类别 | token | 默认深色主题 |
 |---|---|---|
 | 出站：工具调用头行的**工具名**（`agent` / `agent_ops` / `cron` / `bash_bg` / `codemode_bg` / `bg_ops`） | `toolTitle` + 加粗 | 默认前景色（白） |
-| 回传：消息卡片的类型标签（`agent_message` / `reply_reminder` / `bg_job` / `cron`，紫底 `customMessageBg`） | `toolTitle` + 加粗 | 白 |
+| 回传：消息卡片的类型标签（`agent_message` / `bg_job` / `cron`，紫底 `customMessageBg`） | `toolTitle` + 加粗 | 白 |
 | 名字、id、参数、正文、卡片头行的方向/状态短语（`← 名字 (id)`、`↻ still owes a reply`） | `muted` | 灰 |
 | 次级信息（类型、时间、折叠提示） | `dim` | 淡灰 |
 | 失败、异常 | `error` | 红 |
