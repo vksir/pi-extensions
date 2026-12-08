@@ -51,7 +51,8 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	SessionManager,
@@ -157,6 +158,7 @@ interface AgentParams {
 	name?: string;
 	model?: string;
 	thinking?: (typeof THINKING_LEVELS)[number];
+	cwd?: string;
 	resume?: string;
 	destroy_time?: number;
 }
@@ -1005,6 +1007,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				thinking: Type.Optional(
 					StringEnum(THINKING_LEVELS, { description: piHerdrAgentPrompt.declarations.agent.parameters.thinking }),
 				),
+				cwd: Type.Optional(Type.String()),
 				resume: Type.Optional(
 					Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.resume }),
 				),
@@ -1029,6 +1032,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	const startAgent = async (params: AgentParams, ctx: ExtensionContext) => {
+		// 先把目录准备好：建不出来就不该去碰 hc。
+		const cwd = prepareChildCwd(params.cwd, ctx.cwd || process.cwd());
 		const terminals = await listTerminals();
 		const taken = new Set(
 			terminals
@@ -1036,7 +1041,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				.map(agentIdOf)
 				.filter((id): id is string => Boolean(id)),
 		);
-		const id = newAgentId(ctx.cwd, taken);
+		const id = newAgentId(cwd, taken);
 		if (!id) return fail(piHerdrAgentPrompt.results.errors.noId(), "start");
 
 		const name = params.name ?? id;
@@ -1049,7 +1054,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		await launch({
 			id,
 			name,
-			cwd: ctx.cwd || process.cwd(),
+			cwd,
 			model,
 			thinking,
 			prompt: params.prompt,
@@ -1065,6 +1070,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	const resumeAgent = async (params: AgentParams, ctx: ExtensionContext) => {
 		const id = params.resume!;
+		// 换目录 resume 会让 pi 在自己的 sessions 目录下找不到会话，静默开一个空会话。
+		if (params.cwd) return fail(piHerdrAgentPrompt.results.errors.cwdOnResume(id), "resume", id);
 		const terminals = await listTerminals();
 		if (terminals.some((terminal) => agentIdOf(terminal) === id && terminal.state === "live")) {
 			return fail(piHerdrAgentPrompt.results.errors.stillRunning(id), "resume", id);
@@ -1599,7 +1606,19 @@ function agentIdOf(terminal: HcTerminal): string | undefined {
 	return undefined;
 }
 
-/** 6 位十六进制；与活着的 id、同 cwd 里已存在的会话 id 都查重。 */
+/**
+ * 子 agent 的工作目录：相对路径按调用方 cwd 解析，不存在就递归建（不必先建目录）。
+ * 建不出来（权限、同名文件）时把 Node 的错误抛给调用方。
+ */
+function prepareChildCwd(requested: string | undefined, base: string): string {
+	const asked = requested?.trim();
+	if (!asked) return base;
+	const target = resolvePath(base, asked);
+	mkdirSync(target, { recursive: true });
+	return target;
+}
+
+/** 6 位十六进制；与活着的 id、目标 cwd 里已存在的会话 id 都查重。 */
 function newAgentId(cwd: string, taken: Set<string>): string | undefined {
 	for (let attempt = 0; attempt < 32; attempt++) {
 		const id = randomBytes(3).toString("hex");

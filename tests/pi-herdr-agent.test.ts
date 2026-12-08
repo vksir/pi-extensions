@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import {
 	formatAgentEnvelope,
@@ -307,6 +308,15 @@ interface FakeCtx {
 	shutdown: () => void;
 }
 
+/**
+ * pi 的 `SessionManager.findById` 会顺手建出该 cwd 的会话目录；测试自己收尸，
+ * 别在真实 `~/.pi/agent/sessions` 里留一堆临时空目录。目录名规则同 pi。
+ */
+function removeSessionDir(cwd: string): void {
+	const safe = `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+	rmSync(join(getAgentDir(), "sessions", safe), { recursive: true, force: true });
+}
+
 function context(overrides: Partial<FakeCtx> = {}): FakeCtx {
 	return {
 		cwd: "D:\\repo",
@@ -462,8 +472,18 @@ test("max depth normalizes settings and env values", async () => {
 test("agent tool exposes destroy_time and no longer the old parameter name", async () => {
 	const { pi } = await setup();
 	const schema = pi.tools.get("agent")?.parameters as { properties: Record<string, { description?: string }> };
-	assert.deepEqual(Object.keys(schema.properties).sort(), ["destroy_time", "model", "name", "prompt", "resume", "thinking"]);
+	assert.deepEqual(Object.keys(schema.properties).sort(), [
+		"cwd",
+		"destroy_time",
+		"model",
+		"name",
+		"prompt",
+		"resume",
+		"thinking",
+	]);
 	assert.match(schema.properties.destroy_time.description ?? "", /^Seconds of idleness before the agent process is destroyed/);
+	// cwd 不写字段说明：名字已经说明一切，省常驻体积。
+	assert.equal(schema.properties.cwd.description, undefined);
 });
 
 test("守则挂在 agent_ops 上（深度 2 也有），agent 不再带守则", async () => {
@@ -804,6 +824,56 @@ test("agent reports why pi never became ready", async () => {
 	const result = await pi.tools.get("agent")!.execute("call", { prompt: "x" }, undefined, undefined, context());
 	assert.match(toolResultText(result), /pi exited before it was ready: boom: bad flag/);
 	assert.equal(hc.callsOf("kill").length, 1);
+});
+
+test("agent creates a missing cwd and launches there", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-herdr-agent-cwd-"));
+	const target = join(dir, "nested", "deeper");
+	try {
+		const hc = new FakeHc();
+		const { pi } = await setup({ hc });
+		const result = await pi.tools
+			.get("agent")!
+			.execute("call", { prompt: "x", cwd: target }, undefined, undefined, context());
+		assert.match(toolResultText(result), /^Started agent/);
+		assert.equal(hc.callsOf("run")[0].params.cwd, target);
+		assert.ok(statSync(target).isDirectory());
+	} finally {
+		removeSessionDir(target);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("agent resolves a relative cwd against the caller's and defaults to it", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-herdr-agent-cwd-"));
+	const sub = join(dir, "sub");
+	try {
+		const hc = new FakeHc();
+		const { pi } = await setup({ hc });
+		const tool = pi.tools.get("agent")!;
+
+		await tool.execute("call", { prompt: "x", cwd: "sub" }, undefined, undefined, context({ cwd: dir }));
+		await tool.execute("call", { prompt: "x" }, undefined, undefined, context({ cwd: dir }));
+
+		assert.deepEqual(
+			hc.callsOf("run").map((call) => call.params.cwd),
+			[sub, dir],
+		);
+	} finally {
+		removeSessionDir(sub);
+		removeSessionDir(dir);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("resume refuses a cwd instead of silently starting an empty session", async () => {
+	const hc = new FakeHc();
+	const { pi } = await setup({ hc });
+	const result = await pi.tools
+		.get("agent")!
+		.execute("call", { prompt: "x", resume: "aaaa", cwd: "sub" }, undefined, undefined, context());
+	assert.match(toolResultText(result), /^Error: cannot resume agent 'aaaa' into a different working directory\.$/);
+	assert.equal(hc.callsOf("run").length, 0);
 });
 
 // ─── agent_ops ───

@@ -285,7 +285,7 @@ node --test 'tests/pi-bg.test.ts'
 
 两个工具：
 
-- `agent { prompt, name?, model?, thinking?, resume?, destroy_time? }`：拉起子 agent，等 pi 就绪且 prompt 送达后返回 id / name，不等结果。`name` 是 hc 终端名（侧边栏显示），1–32 位 `[a-z0-9._-]`、活终端间唯一，非法或重名直接报错；省略用 agent id。`model` / `thinking` 省略时继承父 agent 当前值。答案不会自动回来：子 agent 要用 `agent_ops send` 发给你。`destroy_time` 控制空闲销毁（见下文），默认 180 秒，`0` 表示永不销毁。
+- `agent { prompt, name?, model?, thinking?, cwd?, resume?, destroy_time? }`：拉起子 agent，等 pi 就绪且 prompt 送达后返回 id / name，不等结果。`name` 是 hc 终端名（侧边栏显示），1–32 位 `[a-z0-9._-]`、活终端间唯一，非法或重名直接报错；省略用 agent id。`model` / `thinking` 省略时继承父 agent 当前值。`cwd` 是子 agent 的工作目录，相对路径按自己 cwd 解析，目录不存在就递归建；省略用自己的。答案不会自动回来：子 agent 要用 `agent_ops send` 发给你。`destroy_time` 控制空闲销毁（见下文），默认 180 秒，`0` 表示永不销毁。
 - `agent_ops { action, id?, message?, type? }`：`list`（只看得到自己、一级父、一级子、兄弟）、`send`（发给任意 agent，派活与回信用它；`type` 取 `ask`（默认，要回）、`send`（不用回）或 `reply`（回答），不检查对方状态）、`kill`（只能结束自己的后代；先发 ctrl+d 请它自己退出，宽限内没走再硬杀）。派发规则见下。
 
 消息格式：
@@ -322,6 +322,7 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 - 每 30 秒一拍检查，销毁最多迟到一拍；`hc.list` 读不到时按「忙」处理。一个 `destroy_time: 0` 的子 agent 会永久钉住父 agent（父永远有子），要收尾就用 `kill` 或删 cron。
 - 树深默认最多五层（root → 子 → 孙 → 曾孙 → 玄孙），深度 4 的 agent 不再注册 `agent`；上限可用下方 `maxDepth` 配置。
 - resume 不允许换模型 / 思考级别：传了与会话记录不一致的值直接报错（避免缓存整体未命中）。
+- resume 也不允许带 `cwd`：pi 的 `--session-id` 只在「cwd 对应的 sessions 目录」里按 id 找会话文件，换目录会静默开一个空会话、丢掉历史，所以直接报错。
 - `kill` 只允许自己的后代；它先发 `ctrl+d`（每下宽限 5 秒，最多两下），宽限内没退出才 `hc.kill` 硬杀。root 正常退出时递归清理直接子 agent；硬崩溃留下的孤儿在 `list` 里标 `orphan`。
 - 拉起时 `no_notify: true`：hc 的 note 不进消息通道；消息只有 agent 之间的 `send`。
 - 子 agent settle 时保留 pi 内置 reporter 的原生 OSC `done`；herdr app 的 agents mod 会把没有 pane 的子 agent 显示成 `idle`（结果已交给父代理，父代理的 `done` 才是新闻），有 pane 的子 agent 保留自己的 `done`。扩展不再改写 stdout。

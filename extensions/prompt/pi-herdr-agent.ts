@@ -138,6 +138,8 @@ export const piHerdrAgentPrompt = {
 			noSession: (id: string) => `no session for agent '${id}'.`,
 			/** 每次调用。 */
 			noSessionCwd: (id: string) => `session for agent '${id}' has no working directory.`,
+			/** 每次调用。`agent` resume 时带了 cwd：会话与本目录绑定，换目录会开出空会话。 */
+			cwdOnResume: (id: string) => `cannot resume agent '${id}' into a different working directory.`,
 			/** 每次调用。 */
 			unknownModel: (model: string) => `unknown model '${model}'. Pass provider/id.`,
 			/** 每次调用。 */
