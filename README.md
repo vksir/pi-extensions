@@ -320,12 +320,27 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 - **空闲销毁**：子 agent 在 settle 之后开始计时，安静满 `destroy_time`（默认 180 秒）就自己 `ctx.shutdown()`，pi 退出后 hc 按 `rm: true` 删掉终端；会话文件仍在磁盘上，按 id `resume` 就能回来。`0` 表示永不销毁。
 - 只有「安静」才计时：没有 bg（任务或 service）、没有 cron 排期、没有活着的子终端。任何新入站（`send` / 人打字 / cron 投递）立即清零。
 - 每 30 秒一拍检查，销毁最多迟到一拍；`hc.list` 读不到时按「忙」处理。一个 `destroy_time: 0` 的子 agent 会永久钉住父 agent（父永远有子），要收尾就用 `kill` 或删 cron。
-- 树深最多三层（root → 子 → 孙），深度 2 的 agent 不再注册 `agent`。
+- 树深默认最多五层（root → 子 → 孙 → 曾孙 → 玄孙），深度 4 的 agent 不再注册 `agent`；上限可用下方 `maxDepth` 配置。
 - resume 不允许换模型 / 思考级别：传了与会话记录不一致的值直接报错（避免缓存整体未命中）。
 - `kill` 只允许自己的后代；它先发 `ctrl+d`（每下宽限 5 秒，最多两下），宽限内没退出才 `hc.kill` 硬杀。root 正常退出时递归清理直接子 agent；硬崩溃留下的孤儿在 `list` 里标 `orphan`。
 - 拉起时 `no_notify: true`：hc 的 note 不进消息通道；消息只有 agent 之间的 `send`。
 - 子 agent settle 时保留 pi 内置 reporter 的原生 OSC `done`；herdr app 的 agents mod 会把没有 pane 的子 agent 显示成 `idle`（结果已交给父代理，父代理的 `done` 才是新闻），有 pane 的子 agent 保留自己的 `done`。扩展不再改写 stdout。
 - 中止（Esc）时没有「待办队列」这种东西，下一条消息进来才会重新开工；对方挂了会收到扩展补的 `type="notice"` 消息（见下文「等回信」）。
+
+`settings.json` 配置（改后 `/reload` 生效）：
+
+```json
+{
+	"extensionSetting": {
+		"pi-herdr-agent": {
+			"maxDepth": 4
+		}
+	}
+}
+```
+
+- `maxDepth` 是树深上限：root 是 `0`，深度达到它就不再注册 `agent`。默认 `4`（五层）；`0` 表示连直接子 agent 也不允许。
+- 上限整棵树共用一个：root 读配置后注入 `PI_AGENT_MAX_DEPTH`，子 agent 继承，子树 cwd 里的项目配置不会把树撑得比 root 允许的更深。
 
 回归测试：
 

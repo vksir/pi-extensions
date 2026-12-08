@@ -15,7 +15,8 @@
  * - `name` 是 hc 终端名（herdr-app 侧边栏显示的那个），创建时固定，只作显示；寻址一律用 id。
  * - 拉起时注入 `PI_AGENT_ID` / `PI_AGENT_NAME` / `PI_AGENT_PARENT` / `PI_AGENT_ROOT` /
  *   `PI_AGENT_DEPTH`，子进程的扩展据此知道自己是谁、在树里的哪一层；另外注入
- *   `PI_AGENT_DESTROY_TIME`（空闲销毁秒数，0 = 不销毁）。
+ *   `PI_AGENT_DESTROY_TIME`（空闲销毁秒数，0 = 不销毁）与 `PI_AGENT_MAX_DEPTH`
+ *   （整棵树的树深上限，由 root 读配置后传递给整棵树）。
  *
  * 消息（派发规则）：
  * - `agent_ops send` 不检查对方状态：派活与回信都用它，扩展只负责把消息送进对方终端。
@@ -68,7 +69,7 @@ import {
 	type AgentMessageType,
 } from "./lib/agent-protocol.ts";
 import { createActivityView, onActivityHello, publishChildren } from "./lib/activity.ts";
-import { isExtensionEnabled } from "./lib/settings.ts";
+import { isExtensionEnabled, readExtensionSettings } from "./lib/settings.ts";
 import { installStatusAdapter } from "./lib/program-status.ts";
 import { errorMessage } from "./lib/errors.ts";
 import { ERROR_PREFIX, piHerdrAgentPrompt } from "./prompt/pi-herdr-agent.ts";
@@ -100,8 +101,14 @@ import { basename } from "./lib/text.ts";
 
 // ─── 常量 ───
 
-/** 树深上限：root(0) → 子(1) → 孙(2)，共三层。深度 2 的 agent 不再注册 `agent`。 */
-const MAX_DEPTH = 2;
+/**
+ * 树深上限的默认值：root(0) → 子(1) → 孙(2) → 曾孙(3) → 玄孙(4)。
+ * 达到上限那一层（深度 >= 上限）不再注册 `agent`；可用 `extensionSetting.pi-herdr-agent.maxDepth` 改。
+ */
+const DEFAULT_MAX_DEPTH = 4;
+
+/** 树深上限的硬上限：每层都是一个完整 pi 进程，再深没有实用意义。 */
+const MAX_DEPTH_LIMIT = 8;
 
 /** 子 pi 就绪等待：一轮 60s，最多两轮。 */
 const READY_TIMEOUT_S = 60;
@@ -123,6 +130,12 @@ const DEFAULT_REPLY_EXIT_GRACE_MS = 5_000;
 
 /** 子进程从 env 读自己的空闲销毁秒数；0 或缺省表示不销毁。 */
 const DESTROY_ENV = "PI_AGENT_DESTROY_TIME";
+
+/** 子进程从 env 读整棵树的树深上限；缺省表示自己读 settings（root 的情形）。 */
+const MAX_DEPTH_ENV = "PI_AGENT_MAX_DEPTH";
+
+/** settings.json 里的扩展配置键。 */
+const SETTINGS_KEY = "pi-herdr-agent";
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -146,6 +159,13 @@ interface AgentParams {
 	thinking?: (typeof THINKING_LEVELS)[number];
 	resume?: string;
 	destroy_time?: number;
+}
+
+/** `extensionSetting.pi-herdr-agent` 下的配置。 */
+interface PiHerdrAgentSettings {
+	enabled?: boolean;
+	/** 树深上限：深度达到它就不再注册 `agent`；0 表示连直接子 agent 也不允许。 */
+	maxDepth?: number;
 }
 
 interface AgentOpsParams {
@@ -194,7 +214,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	const env = options.env ?? process.env;
 	// 只工作在 herdr app + hc 环境：地址与 socket 都由 hc 注入，缺一不注册。
 	if (!inHcEnv(env)) return;
-	if (!isExtensionEnabled(pi, "pi-herdr-agent")) return;
+	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
 
 	// 活动视图先于本扩展的 agent_settled handler 创建：settle 时 `run` 已经先落成 false。
 	const activity = createActivityView(pi);
@@ -212,6 +232,10 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	let myId = injectedId || self;
 	let myRoot = env.PI_AGENT_ROOT?.trim() || myId;
 	const myDepth = Number.parseInt(env.PI_AGENT_DEPTH ?? "0", 10) || 0;
+	// 树深上限整棵树共用一个值：root 读 settings，子 agent 从 env 继承。
+	// 子树的 cwd 里另写配置不会让这棵树比 root 允许的更深。
+	const settings = readExtensionSettings<PiHerdrAgentSettings>(pi, SETTINGS_KEY);
+	const maxDepth = parseMaxDepth(env[MAX_DEPTH_ENV]) ?? normalizeMaxDepth(settings.maxDepth);
 
 	/**
 	 * id → 显示名缓存：每次读终端列表顺手刷新，供 TUI 渲染器显示 `name (id)`。
@@ -1130,6 +1154,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					PI_AGENT_PARENT: myId,
 					PI_AGENT_ROOT: myRoot,
 					PI_AGENT_DEPTH: String(myDepth + 1),
+					[MAX_DEPTH_ENV]: String(maxDepth),
 					[DESTROY_ENV]: String(destroyTime),
 				},
 				no_notify: true,
@@ -1436,8 +1461,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// ─── 注册 ───
 
-	// 深度 2（第三层）不再提供 agent：树深上限三层。
-	if (myDepth < MAX_DEPTH) registerAgentTool();
+	// 深度达到上限这一层就不再提供 agent：树深上限由 root 配置，默认五层。
+	if (myDepth < maxDepth) registerAgentTool();
 	registerOpsTool();
 }
 
@@ -1456,6 +1481,22 @@ export function parseDestroyTime(raw: string | undefined): number {
 	if (raw === undefined) return 0;
 	const value = Number.parseInt(raw.trim(), 10);
 	return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** settings 里的树深上限：非数字 / 负数回到默认，小数向下取整，超过硬上限按硬上限。 */
+export function normalizeMaxDepth(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_MAX_DEPTH;
+	const depth = Math.floor(value);
+	if (depth < 0) return DEFAULT_MAX_DEPTH;
+	return Math.min(depth, MAX_DEPTH_LIMIT);
+}
+
+/** 子 agent 从 env 继承的树深上限；缺省 / 非法返回 undefined（回退到读本地配置）。 */
+export function parseMaxDepth(raw: string | undefined): number | undefined {
+	const text = raw?.trim();
+	if (!text) return undefined;
+	const value = Number(text);
+	return Number.isFinite(value) ? normalizeMaxDepth(value) : undefined;
 }
 
 /** 目标此刻在干什么：判定「停止工作但没回信」用。 */

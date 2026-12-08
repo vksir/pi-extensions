@@ -85,7 +85,17 @@ export const EXTENSION_SETTING_SPECS: readonly ExtensionSettingSpec[] = [
 	},
 	{
 		key: "pi-herdr-agent",
-		fields: [],
+		fields: [
+			{
+				key: "maxDepth",
+				kind: "number",
+				label: "Max agent depth",
+				defaultValue: 4,
+				integer: true,
+				min: 0,
+				max: 8,
+			},
+		],
 	},
 	{
 		key: "pi-notify",

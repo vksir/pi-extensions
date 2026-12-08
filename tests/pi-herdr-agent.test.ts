@@ -19,7 +19,9 @@ import {
 	formatRows,
 	isDescendant,
 	normalizeDestroyTime,
+	normalizeMaxDepth,
 	parseDestroyTime,
+	parseMaxDepth,
 	readSessionFacts,
 	rootIdOf,
 	splitDraftFromEnvelope,
@@ -54,8 +56,12 @@ interface FakePi {
 	userMessages: string[];
 	messages: { message: { customType?: string; content?: unknown; details?: unknown }; options?: unknown }[];
 	messageRenderers: Map<string, (message: any, options: any, theme: any) => Component | undefined>;
-	settings: { steeringMode?: "all" | "one-at-a-time"; followUpMode?: "all" | "one-at-a-time" };
-	getSettings: () => { steeringMode?: "all" | "one-at-a-time"; followUpMode?: "all" | "one-at-a-time" };
+	settings: {
+		steeringMode?: "all" | "one-at-a-time";
+		followUpMode?: "all" | "one-at-a-time";
+		extensionSetting?: Record<string, unknown>;
+	};
+	getSettings: () => FakePi["settings"];
 	registerTool: (definition: {
 		name: string;
 		description: string;
@@ -86,7 +92,7 @@ function createFakePi(): FakePi {
 	const userMessages: string[] = [];
 	const messages: FakePi["messages"] = [];
 	const messageRenderers: FakePi["messageRenderers"] = new Map();
-	const settings: { steeringMode?: "all" | "one-at-a-time"; followUpMode?: "all" | "one-at-a-time" } = {
+	const settings: FakePi["settings"] = {
 		steeringMode: "all",
 	};
 	const eventHandlers = new Map<string, Set<(data: unknown) => void>>();
@@ -329,10 +335,13 @@ async function setup(
 		schedule?: (tick: () => void, ms: number) => () => void;
 		killGraceMs?: number;
 		replyExitGraceMs?: number;
+		/** 假 pi 的 settings.json 快照（`extensionSetting` 等）。 */
+		settings?: FakePi["settings"];
 	} = {},
 ) {
 	const { default: extension } = await import(`../extensions/pi-herdr-agent.ts?run=${moduleSeq++}`);
 	const pi = createFakePi();
+	if (options.settings) Object.assign(pi.settings, options.settings);
 	const hc = options.hc ?? new FakeHc();
 	extension(pi as never, {
 		hc,
@@ -402,12 +411,52 @@ test("registers nothing outside an hc terminal", async () => {
 	assert.equal(pi.tools.size, 0);
 });
 
-test("root registers agent and agent_ops; depth 2 registers only agent_ops", async () => {
+test("root registers agent and agent_ops; the cap takes away agent only", async () => {
 	const root = await setup();
 	assert.deepEqual([...root.pi.tools.keys()].sort(), ["agent", "agent_ops"]);
 
-	const grandchild = await setup({ env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "2" } });
-	assert.deepEqual([...grandchild.pi.tools.keys()], ["agent_ops"]);
+	// 默认五层：深度 3 的曾孙辈还能再开一层，深度 4 只留 agent_ops。
+	const deep = await setup({ env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "3" } });
+	assert.deepEqual([...deep.pi.tools.keys()].sort(), ["agent", "agent_ops"]);
+
+	const deepest = await setup({ env: { PI_AGENT_ID: "abce", PI_AGENT_DEPTH: "4" } });
+	assert.deepEqual([...deepest.pi.tools.keys()], ["agent_ops"]);
+});
+
+test("maxDepth caps the tree from settings and from the inherited env", async () => {
+	const settings = (maxDepth: number) => ({ extensionSetting: { "pi-herdr-agent": { maxDepth } } });
+
+	// 0 表示连直接子 agent 也不允许。
+	const none = await setup({ settings: settings(0) });
+	assert.deepEqual([...none.pi.tools.keys()], ["agent_ops"]);
+
+	const child = await setup({
+		settings: settings(1),
+		env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "1" },
+	});
+	assert.deepEqual([...child.pi.tools.keys()], ["agent_ops"]);
+
+	// env 覆盖本地配置：子树里另写 maxDepth 也涨不过 root 的上限。
+	const inherited = await setup({
+		settings: settings(6),
+		env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "1", PI_AGENT_MAX_DEPTH: "1" },
+	});
+	assert.deepEqual([...inherited.pi.tools.keys()], ["agent_ops"]);
+});
+
+test("max depth normalizes settings and env values", async () => {
+	assert.equal(normalizeMaxDepth(undefined), 4);
+	assert.equal(normalizeMaxDepth("3"), 4);
+	assert.equal(normalizeMaxDepth(-2), 4);
+	assert.equal(normalizeMaxDepth(Number.NaN), 4);
+	assert.equal(normalizeMaxDepth(2.9), 2);
+	assert.equal(normalizeMaxDepth(99), 8);
+
+	assert.equal(parseMaxDepth(undefined), undefined);
+	assert.equal(parseMaxDepth("  "), undefined);
+	assert.equal(parseMaxDepth("abc"), undefined);
+	assert.equal(parseMaxDepth("4"), 4);
+	assert.equal(parseMaxDepth("99"), 8);
 });
 
 test("agent tool exposes destroy_time and no longer the old parameter name", async () => {
@@ -461,6 +510,7 @@ test("agent launches pi with identity env, labels and the source line", async ()
 		PI_AGENT_PARENT: "t4m",
 		PI_AGENT_ROOT: "t4m",
 		PI_AGENT_DEPTH: "1",
+		PI_AGENT_MAX_DEPTH: "4",
 		PI_AGENT_DESTROY_TIME: "180",
 	});
 	assert.ok(argv.includes("--model") && argv.includes("p/m2"));
@@ -475,6 +525,15 @@ test("agent launches pi with identity env, labels and the source line", async ()
 	assert.equal(envelope?.name, undefined); // 根没有注入的名字，会话也未命名
 	assert.equal(envelope?.body, "do the thing");
 	assert.ok(text.includes(id));
+});
+
+test("launched agents inherit the tree's max depth", async () => {
+	const hc = new FakeHc();
+	const { pi } = await setup({ hc, env: { PI_AGENT_DEPTH: "1", PI_AGENT_MAX_DEPTH: "6" } });
+
+	await pi.tools.get("agent")!.execute("call", { prompt: "x" }, undefined, undefined, context());
+	const run = hc.callsOf("run")[0].params;
+	assert.equal((run.env as Record<string, string>).PI_AGENT_MAX_DEPTH, "6");
 });
 
 test("ask messages carry the note; send and reply messages do not", async () => {

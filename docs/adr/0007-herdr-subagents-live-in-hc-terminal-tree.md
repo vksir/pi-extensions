@@ -12,7 +12,7 @@
 - **id 与 name 分离**：id 是 6 位字母数字短码，子 agent 跨 resume 不变（根的 id 随会话切换而变）；name 是 hc 终端名（侧边栏显示），创建时固定、只作显示；根的显示名取 pi 终端标题（`/name` 或 `π - <cwd>`）——asker、会话路径这类可变语义不进 label。
 - **会话 id 由 agent id 推导**为 `pi-<id>`；resume 扫 sessions 目录找 `_pi-<id>.jsonl`，读头里的 cwd 重新拉起。不引入第二份登记表（hc doc 是 per-session 的，换 session 就丢）。
 - **结果按 asker 回发**：消息首行信封带 kind（`ask` / `steer` / `result`），接收方在 `input` 事件里剥掉并记当轮 asker；settle 时把最终文本发回 asker，`kind=result` 不设 asker，避免回环。hc 自己会给发给 agent 的消息套一层 `<hc from="…">…</hc>`（`notes = false` 时不套），所以解析先剥运输层、再看信封。
-- **树深三层**（root 0 → 子 1 → 孙 2），深度 2 不再注册 `agent`；`kill` 只允许自己的后代；`session_shutdown(reason=quit)` 递归杀直接子 agent。
+- **树深上限默认五层**（root 0 → 子 1 → 孙 2 → 曾孙 3 → 玄孙 4）：深度达到上限就不再注册 `agent`。上限读 `extensionSetting.pi-herdr-agent.maxDepth`（默认 4，`0` 表示连子 agent 也不允许），由 root 解析后注入 `PI_AGENT_MAX_DEPTH`，整棵树共用；子树 cwd 里的项目配置不改变它。`kill` 只允许自己的后代；`session_shutdown(reason=quit)` 递归杀直接子 agent。
 
 ## 被否决的选项
 
@@ -25,7 +25,7 @@
 
 ## 后果
 
-- 每个子 agent 都是一个完整 pi 进程：内存与启动开销真实存在；树深限三层，并发不设上限（扇出由模型自己控制）。
+- 每个子 agent 都是一个完整 pi 进程：内存与启动开销真实存在；树深上限默认五层、可降可升（`maxDepth`），并发不设上限（扇出由模型自己控制）。
 - 结果正文按 bash 工具同款（2000 行 / 50 KB）尾部截断，全文落 `pi-herdr-agent-*.log`，由 asker 自己读。
 - 子 agent 的 settle 状态从 pi 内置的 `done` 改写成 `idle`（stdout 层改写 OSC 7501）；根 agent 保持原生 `done` 行为。
 - `blocked` 在子 agent 上会被认出来：它停在工作就发一条「没回信」通知给发消息的一方，`blocked` / `error` 附上等待种类或错误首行（见下方增补）。
