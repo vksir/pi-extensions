@@ -28,7 +28,7 @@ node --test tests/*.test.ts
 | [pi-btw](extensions/pi-btw.ts) | 顺带分派：仅在 herdr / herdr app 环境注册 `/btw [消息]`，新开一个标签，fork 当前会话启动 pi，可把消息作为首条消息递交；本轮还在跑时先把 fork 源截到上一个完整轮次，避免新会话继承半截 turn（见 [ADR-0008](docs/adr/0008-btw-forks-at-turn-boundary.md)） |
 | [pi-bg](extensions/pi-bg.ts) | 后台运行：`bash_bg` / `codemode_bg` 立即返回，结束后把结果作为消息回发；普通任务 1 小时硬上限，`service: true` 常驻服务不设上限、不计入 working；前台 `bash` / `codemode` 超过等待预算（默认 3 分钟）自动转成后台任务；`bg_ops` 工具（list / show / kill）与 `/bg` 命令查看/终止，并与内置工具的启用状态联动 |
 | [pi-herdr-agent](extensions/pi-herdr-agent.ts) | 用 herdr-core（hc）的终端树跑子 agent：`agent` 拉起、`agent_ops` 管理（list / send / kill），消息进来一律交给 pi 插入当前轮（不吞、不排队）；回信由 agent 自己 `send`，扩展不代发；`/agent list` 显示 agent 树；仅 herdr app + hc 环境生效 |
-| [pi-progress](extensions/pi-progress.ts) | 长任务进展：`progress` 工具让模型用一句话报告当前阶段，显示在输入框上方的 widget（每条带 `HH:MM`，最新一条有 `▌` 强调条，当前轮次最多 5 条），下次轮次开始时清空；`/progress` 按轮次列出本会话全部记录（含历史轮次）；子代理照常注册 |
+| [pi-progress](extensions/pi-progress.ts) | 长任务进展：`progress` 工具让模型用一句话报告当前阶段，显示在输入框上方的 widget（每条带 `HH:MM`，最新一条有 `▌` 强调条，当前轮次最多 5 条），整棵树从非 working 回到 working（新轮次开始）时清空；`/progress` 按轮次列出本会话全部记录（含历史轮次）；子代理照常注册 |
 | [pi-skill-visibility](extensions/pi-skill-visibility.ts) | 通过 settings.json 把指定 skill 从系统提示词的 skills 名录中隐藏；被隐藏的 skill 仍可用 `/skill:<名称>` 显式调用 |
 | [pi-windows-fix](extensions/pi-windows-fix.ts) | Windows 兼容修复：路径工具里的 `/tmp/...` 改到系统临时目录，bash 里的 `>nul` 改成 `>/dev/null` |
 | [pi-extension-setting](extensions/pi-extension-setting.ts) | 统一配置本仓库所有扩展：`/extension-setting` 打开与 `/settings` 同款的英文设置面板，切换开关与修改配置项；所有扩展都有 `enabled` 总开关 |
@@ -67,7 +67,7 @@ node --test tests/*.test.ts
 不占 transcript。没有进展时 widget 隐藏，不留空行。
 
 - widget 最多显示当前轮次最近 5 条，最新的在底部；更早的条目仍然写进会话，用 `/progress` 看。
-- 每次新的轮次开始（`agent_start`）时清空 widget；轮次结束后保留最后一批，方便回看它停在哪里。
+- 清空由活动状态机驱动：只有整棵树从非 working 回到 working（新轮次开始）时才清空 widget，不认 `agent_start`。429 之类报错会结束当前 run 并自动重试，重试重新触发 `agent_start` 但整棵树从未空闲，进展不会被擦掉。轮次结束后保留最后一批，方便回看它停在哪里。
 - 每条进展同时以 custom entry 写进会话，不进模型上下文；`/progress` 按轮次列出本会话全部记录（含历史轮次，resume / fork 后仍在）。
 - 换行与多余空白压成单行；参数上限 120 字符，空文本返回错误。没有 UI 的模式（print）只返回确认，不写 widget。
 - 会话启动与退出时清空 widget，进展行不会跨会话残留；轮次编号接着会话里已有的最大轮次。

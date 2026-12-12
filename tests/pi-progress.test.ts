@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
+import { ACTIVITY_CHANNELS } from "../extensions/lib/activity.ts";
 import { renderProgressCall, renderProgressResult } from "../extensions/lib/tui/progress.ts";
 import { normalizeMaxLines } from "../extensions/pi-progress.ts";
 import { piProgressPrompt } from "../extensions/prompt/pi-progress.ts";
@@ -48,6 +49,8 @@ interface Setup {
 	commands: Map<string, CommandHandler>;
 	entries: FakeEntry[];
 	fire: (event: string, ctx?: FakeCtx) => void;
+	/** 发布一个活动源快照（bg / cron / children）。 */
+	emit: (channel: string, data: unknown) => void;
 	ctx: FakeCtx;
 	widgets: WidgetCall[];
 }
@@ -87,6 +90,19 @@ async function setup(
 		const commands = new Map<string, CommandHandler>();
 		const entries: FakeEntry[] = [];
 
+		const eventHandlers = new Map<string, Set<(data: unknown) => void>>();
+		const events = {
+			emit(channel: string, data: unknown) {
+				for (const handler of eventHandlers.get(channel) ?? []) handler(data);
+			},
+			on(channel: string, handler: (data: unknown) => void) {
+				const set = eventHandlers.get(channel) ?? new Set();
+				eventHandlers.set(channel, set);
+				set.add(handler);
+				return () => set.delete(handler);
+			},
+		};
+
 		const pi = {
 			on(event: string, handler: Handler) {
 				handlers.set(event, [...(handlers.get(event) ?? []), handler]);
@@ -102,6 +118,7 @@ async function setup(
 				entries.push({ type: "custom", customType, data });
 			},
 			getSettings: () => ({ extensionSetting: settings }),
+			events,
 		};
 		progressExtension(pi as never);
 
@@ -132,6 +149,7 @@ async function setup(
 			ctx,
 			widgets,
 			fire,
+			emit: (channel, data) => events.emit(channel, data),
 		};
 	} finally {
 		if (previousAgentId === undefined) delete process.env.PI_AGENT_ID;
@@ -312,6 +330,8 @@ test("每条进展都写进会话，带上轮次与时间", async () => {
 	const { tool, ctx, entries, fire } = await setup();
 	fire("agent_start");
 	await report(tool, ctx, "First");
+	// 一轮收工后整棵树空闲，下一条消息叫醒它才算新一轮。
+	fire("agent_settled");
 	fire("agent_start");
 	await report(tool, ctx, "Second");
 
@@ -322,7 +342,7 @@ test("每条进展都写进会话，带上轮次与时间", async () => {
 	assert.ok(records[0].at > 0 && records[1].at >= records[0].at);
 });
 
-test("新一轮开始时清空 widget，但不清会话记录", async () => {
+test("从空闲进入 working 时清空 widget，但不清会话记录", async () => {
 	const { tool, ctx, widgets, entries, fire } = await setup();
 	await report(tool, ctx, "Fixing the retry loop");
 	widgets.length = 0;
@@ -331,6 +351,39 @@ test("新一轮开始时清空 widget，但不清会话记录", async () => {
 
 	assert.deepEqual(widgets, [{ key: "pi-progress", content: undefined }]);
 	assert.equal(progressEntries(entries).length, 1);
+});
+
+test("报错重试的 agent_start 不清空 widget，也不开新轮次", async () => {
+	const { tool, ctx, widgets, entries, fire } = await setup();
+	fire("agent_start");
+	await report(tool, ctx, "Running the auth tests");
+	widgets.length = 0;
+
+	// 429 自动重试：当前 run 结束并重新开始，但整棵树从未空闲（没有 agent_settled）。
+	fire("agent_start");
+	await report(tool, ctx, "Retrying after the 429");
+
+	assert.deepEqual(
+		widgets.filter((call) => call.content === undefined),
+		[],
+	);
+	assert.deepEqual(
+		progressEntries(entries).map((record) => record.round),
+		[1, 1],
+	);
+});
+
+test("还有 bg 任务在跑时，新轮次不清空 widget", async () => {
+	const { tool, ctx, widgets, fire, emit } = await setup();
+	emit(ACTIVITY_CHANNELS.bg, { running: 1, services: 0 });
+	fire("agent_start");
+	await report(tool, ctx, "Watching the deploy");
+	widgets.length = 0;
+
+	fire("agent_settled");
+	fire("agent_start");
+
+	assert.deepEqual(widgets, []);
 });
 
 test("会话启动后轮次编号接着历史最大值", async () => {
@@ -376,6 +429,7 @@ test("/progress 显示全部记录并按轮次分组", async () => {
 	fire("agent_start");
 	await report(tool, ctx, "Reading the failing test");
 	await report(tool, ctx, "Patching the uploader");
+	fire("agent_settled");
 	fire("agent_start");
 	await report(tool, ctx, "Running the auth tests");
 

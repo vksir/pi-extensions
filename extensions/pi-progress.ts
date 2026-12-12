@@ -2,8 +2,13 @@
  * Pi Progress Extension
  *
  * 长任务里让模型用一句话报告当前阶段，显示在输入框上方的 widget（`ctx.ui.setWidget`）。
- * widget 显示当前轮次最近 5 条；每次新的轮次（`agent_start`）开始时清空，所以它描述
- * 的是本次轮次正在做什么，不是完整日志。轮次结束后仍保留最后一批，方便人回看。
+ * widget 显示当前轮次最近 5 条，清空由活动状态机（`lib/activity`）驱动：只有整棵树从
+ * 非 working 回到 working（新轮次开始）时才清空，所以它描述的是本次轮次正在做什么，
+ * 不是完整日志。轮次结束后仍保留最后一批，方便人回看。
+ *
+ * 为什么不认 `agent_start`：429 这类报错会结束当前 run 并自动重试，重试会重新触发
+ * `agent_start`，但整棵树从未空闲过（没有 `agent_settled`）。按 `agent_start` 清空会
+ * 把报错前的进展擦掉，而模型重试时往往不会再报一遍。
  *
  * 每条进展同时以 custom entry 写进会话（`pi.appendEntry`），`/progress` 从会话读回
  * 全部记录（含历史轮次）追加成一张卡片。记录不进模型上下文，resume / fork 后仍在。
@@ -29,6 +34,7 @@ import {
 } from "./lib/tui/progress-history.ts";
 import { renderProgressWidget, DEFAULT_MAX_PROGRESS_LINES } from "./lib/tui/progress-widget.ts";
 import type { EntryLine } from "./lib/render.ts";
+import { createActivityView } from "./lib/activity.ts";
 import { isExtensionEnabled, readExtensionSettings } from "./lib/settings.ts";
 import { ERROR_PREFIX, piProgressPrompt } from "./prompt/pi-progress.ts";
 
@@ -150,8 +156,13 @@ function failure(message: string) {
 export default function progressExtension(pi: ExtensionAPI): void {
 	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
 
+	// 活动视图在加载阶段创建，才能收到本会话的 `session_start` 并向来源扩展发 hello；
+	// 清空 widget 只订阅 `taskWorking`，不认 `agent_start`。
+	const activity = createActivityView(pi);
 	let initialized = false;
 	let active = false;
+	/** 最近一次 `session_start` / 工具调用的 ctx：清 widget 需要它。 */
+	let activeCtx: ExtensionContext | undefined;
 
 	/**
 	 * 注册工具与事件。getSettings 是 pi 的 action 方法，扩展加载阶段不可用，
@@ -167,15 +178,21 @@ export default function progressExtension(pi: ExtensionAPI): void {
 		active = true;
 		const maxLines = normalizeMaxLines(settings.maxLines);
 
-		// 新一轮开始：上一轮的进展从 widget 上退场，但记录已经写进会话，/progress 还能看到。
-		pi.on("agent_start", (_event, ctx) => {
+		// 新一轮开始：整棵树从非 working 回到 working。上一轮的进展从 widget 上退场，
+		// 但记录已经写进会话，`/progress` 还能看到。
+		let wasWorking = activity.state.taskWorking;
+		activity.onChange((state) => {
+			if (state.taskWorking === wasWorking) return;
+			wasWorking = state.taskWorking;
+			if (!state.taskWorking) return;
 			round += 1;
 			current = [];
-			clearWidget(ctx);
+			if (activeCtx) clearWidget(activeCtx);
 		});
 
 		pi.on("session_shutdown", (_event, ctx) => {
 			current = [];
+			activeCtx = undefined;
 			clearWidget(ctx);
 		});
 
@@ -193,6 +210,7 @@ export default function progressExtension(pi: ExtensionAPI): void {
 			}),
 
 			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+				activeCtx = ctx;
 				// widget 和工具行都只放一行；多余空白压成单空格，防止进展行被换行撑开。
 				const text = params.text.replace(/\s+/g, " ").trim();
 				if (!text) return failure(piProgressPrompt.results.errors.empty());
@@ -230,6 +248,7 @@ export default function progressExtension(pi: ExtensionAPI): void {
 		setup();
 		if (!active) return;
 		// widget 跟着会话走；轮次编号接着会话里已有的最大轮次数。
+		activeCtx = ctx;
 		current = [];
 		round = maxRound(readRecords(ctx));
 		clearWidget(ctx);
