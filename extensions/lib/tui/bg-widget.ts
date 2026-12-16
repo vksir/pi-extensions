@@ -9,7 +9,7 @@
  * 效果（1 个任务 + 1 个服务 + 1 个 codemode 任务，耗时列对齐）：
  *
  *   ● 3706cd52  bash_bg      2m18s  npm test
- *   ● b3f1a2c4  codemode_bg  8.4s   fetch 12 urls
+ *   ● b3f1a2c4  codemode_bg  8s     fetch 12 urls
  *   ◆ 9c0ffee1  bash_bg      1h04m  node server.js
  *
  * 来源标签与耗时列宽都取本次要画的行里最长的那个（全是 `bash_bg`、耗时同长时不补空格），
@@ -18,7 +18,10 @@
  * 条数上限：任务 3 行、服务 2 行，多出的收成一行 `... N more`（与 `bg_ops list` 同一写法）；
  * `/bg` 看完整列表。任何宽度都只截成一行、行尾 `…`，不折行。
  * 颜色：标记（●/◆）与耗时 `accent`，id `muted`，来源标签 `dim`，摘要 `muted`。
- * 耗时不是快照：组件每秒调一次 `tui.requestRender()`，每次重绘重新取数据。
+ * 耗时用整秒（`3s` / `42s` / `1m03s` / `1h04m`）；小数位留给 `/bg` 卡片和完成消息那种快照。
+ * 刷新频率按显示的最短耗时分级：5 分钟内每秒、5–60 分钟每 15 秒、1 小时以上每 1 分钟。
+ * 组件缓存渲染行，其它 UI 帧触发的 render 直接返回缓存；只有到采样时刻且行有变化才请求重绘，
+ * 任务生命周期变化由扩展调用 refresh() 立即重采样。
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -31,8 +34,12 @@ export const BG_WIDGET_KEY = "pi-bg-jobs";
 const TASK_ROWS = 3;
 /** 服务段最多画几行。 */
 const SERVICE_ROWS = 2;
-/** 耗时刷新间隔。 */
-const TICK_MS = 1_000;
+/** 按耗时分级的刷新间隔：5 分钟内 1s、5–60 分钟 15s、1 小时以上 60s。 */
+const FAST_INTERVAL_MS = 1_000;
+const MID_INTERVAL_MS = 15_000;
+const SLOW_INTERVAL_MS = 60_000;
+const MID_AFTER_MS = 5 * 60_000;
+const SLOW_AFTER_MS = 60 * 60_000;
 /** 做列对齐的最小宽度；更窄时优先保住摘要，不补空格。 */
 const ALIGNED_WIDTH = 64;
 
@@ -45,6 +52,8 @@ export interface BgWidgetRow {
 	label: string;
 	/** `2m18s` / `1h04m`，在跑时长。 */
 	elapsed: string;
+	/** 在跑毫秒数；只用于决定下一次刷新间隔，不参与排版。 */
+	elapsedMs: number;
 }
 
 /** 一次渲染需要的全部数据；两段分开给，服务段自带小标题。 */
@@ -55,26 +64,89 @@ export interface BgWidgetData {
 	services: readonly BgWidgetRow[];
 }
 
+/** widget 句柄：扩展在任务表变化时调 refresh，撤掉组件时 pi 调 dispose。 */
+export interface BgWidgetHandle extends Component {
+	/** 任务集合变化时调用：下一帧重采样并重画，不重建组件和定时器。 */
+	refresh(): void;
+	dispose(): void;
+}
+
+/** 按显示行的最短在跑耗时决定下一次刷新间隔（毫秒）。 */
+export function widgetRefreshIntervalMs(elapsedMsValues: readonly number[]): number {
+	const fastest = elapsedMsValues.length > 0 ? Math.min(...elapsedMsValues) : SLOW_AFTER_MS;
+	if (fastest < MID_AFTER_MS) return FAST_INTERVAL_MS;
+	if (fastest < SLOW_AFTER_MS) return MID_INTERVAL_MS;
+	return SLOW_INTERVAL_MS;
+}
+
+/** 本次要画的行（截断前）的耗时；隐藏行不显示，不参与刷新频率。 */
+function visibleElapsedMs(data: BgWidgetData): number[] {
+	return [...data.tasks.slice(0, TASK_ROWS), ...data.services.slice(0, SERVICE_ROWS)].map((row) => row.elapsedMs);
+}
+
+function sameLines(left: readonly string[], right: readonly string[]): boolean {
+	return left.length === right.length && left.every((line, index) => line === right[index]);
+}
+
 /**
- * 造 widget 组件。`read` 每次渲染都会被调用，所以耗时永远是最新的；
- * 组件自己每秒请求一次重绘，被 pi 换掉（`setWidget(undefined)` 或换新组件）时停表。
+ * 造 widget 组件。渲染结果按宽度缓存；采样定时器按当前耗时分级自调度：
+ * 到点重新取数据、只有行真的变化才请求重绘。被 pi 换掉（`setWidget(undefined)` 或换新组件）
+ * 时 dispose 停表。
  */
-export function createBgWidget(
-	tui: TUI,
-	read: () => BgWidgetData,
-	theme: Theme,
-): Component & { dispose(): void } {
-	const timer = setInterval(() => tui.requestRender(), TICK_MS);
-	timer.unref?.();
+export function createBgWidget(tui: TUI, read: () => BgWidgetData, theme: Theme): BgWidgetHandle {
+	let cache: { width: number; lines: string[] } | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let dirty = true;
+	let disposed = false;
+
+	const clearTimer = (): void => {
+		if (timer === undefined) return;
+		clearTimeout(timer);
+		timer = undefined;
+	};
+
+	const schedule = (delayMs: number): void => {
+		clearTimer();
+		if (disposed) return;
+		timer = setTimeout(() => {
+			timer = undefined;
+			if (disposed || !cache) return;
+			const data = read();
+			const lines = renderBgWidget(cache.width, data, theme);
+			if (!sameLines(cache.lines, lines)) {
+				cache = { width: cache.width, lines };
+				tui.requestRender();
+			}
+			schedule(widgetRefreshIntervalMs(visibleElapsedMs(data)));
+		}, delayMs);
+		timer.unref?.();
+	};
+
 	return {
 		invalidate(): void {
-			// 无缓存：每次渲染都重新取数据。
+			dirty = true;
+			cache = undefined;
+			clearTimer();
 		},
 		render(width: number): string[] {
-			return renderBgWidget(width, read(), theme);
+			if (!cache || cache.width !== width || dirty) {
+				const data = read();
+				cache = { width, lines: renderBgWidget(width, data, theme) };
+				dirty = false;
+				schedule(widgetRefreshIntervalMs(visibleElapsedMs(data)));
+			}
+			return cache.lines;
+		},
+		refresh(): void {
+			if (disposed) return;
+			dirty = true;
+			tui.requestRender();
 		},
 		dispose(): void {
-			clearInterval(timer);
+			if (disposed) return;
+			disposed = true;
+			clearTimer();
+			cache = undefined;
 		},
 	};
 }

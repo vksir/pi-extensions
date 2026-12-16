@@ -8,7 +8,14 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { initTheme, type ExtensionAPI, type ExtensionContext, type ReadonlyFooterDataProvider, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { createFirstTokenTimer, createRateFooter, formatFirstToken, formatRate, insertRate, outputRate, shrinkPadding } from "../extensions/lib/footer-rate.ts";
 import { averageFirstTokenMs, averageOutputRate, recordSessionTurn, type SessionTurn } from "../extensions/lib/session-usage.ts";
-import tokenStatsExtension, { parseRateWindow, renderRate, renderStats, tokenArgumentCompletions } from "../extensions/pi-token-stats.ts";
+import tokenStatsExtension, {
+	AUTO_COMPACT_CACHE_MS,
+	createAutoCompactReader,
+	parseRateWindow,
+	renderRate,
+	renderStats,
+	tokenArgumentCompletions,
+} from "../extensions/pi-token-stats.ts";
 import type { RateModelRow } from "../extensions/lib/token-stats-db.ts";
 
 // 内置 FooterComponent 渲染时会取当前主题的颜色。
@@ -179,6 +186,67 @@ test("createRateFooter：拿不到速率时保留内置状态行", () => {
 	assert.match(lines[1], /deepseek-flash/);
 	// 自动压缩关闭时没有 (auto)
 	assert.doesNotMatch(lines[1], /\(auto\)/);
+});
+
+test("createAutoCompactReader：TTL 内复用读取，过期后重读", () => {
+	let now = 1_000;
+	let reads = 0;
+	let enabled = true;
+	const read = createAutoCompactReader(
+		() => {
+			reads += 1;
+			return enabled;
+		},
+		() => now,
+	);
+	assert.equal(read(), true);
+	assert.equal(read(), true);
+	assert.equal(reads, 1);
+
+	enabled = false;
+	now += AUTO_COMPACT_CACHE_MS - 1;
+	assert.equal(read(), true, "TTL 内仍返回缓存值");
+	assert.equal(reads, 1);
+
+	now += 1;
+	assert.equal(read(), false, "TTL 到期后重读");
+	assert.equal(reads, 2);
+	assert.equal(read(), false);
+	assert.equal(reads, 2);
+});
+
+test("pi-token-stats：footer 多次 render 在 TTL 内只读一次 settings", () => {
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+	let settingsReads = 0;
+	const pi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
+		registerEntryRenderer: () => {},
+		registerCommand: () => {},
+		getSettings: () => {
+			settingsReads += 1;
+			return { compaction: { enabled: true } };
+		},
+	} as unknown as ExtensionAPI;
+	tokenStatsExtension(pi);
+
+	const { ctx, footerData } = fakeContext([assistant(2000, 2000)]);
+	let footerFactory: ((tui: unknown, theme: unknown, data: unknown) => { render(width: number): string[] }) | undefined;
+	const tuiCtx = {
+		...ctx,
+		ui: {
+			setFooter: (factory: typeof footerFactory) => {
+				footerFactory = factory;
+			},
+		},
+	};
+	handlers.get("session_start")!({ type: "session_start" }, tuiCtx);
+	assert.ok(footerFactory, "session_start 应安装 footer");
+	const footer = footerFactory!({}, {}, footerData);
+	const before = settingsReads;
+	footer.render(120);
+	footer.render(120);
+	footer.render(120);
+	assert.equal(settingsReads, before + 1, "TTL 内只触发一次 getSettings 深拷贝");
 });
 
 function turn(at: number, output: number, durationMs?: number, firstTokenMs?: number): SessionTurn {

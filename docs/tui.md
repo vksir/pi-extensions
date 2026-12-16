@@ -18,7 +18,7 @@
 | `lib/tui/agent-ops.ts` | `agent_ops` 的工具调用行（`renderCall`） |
 | `lib/tui/progress.ts` | `progress` 的工具行：调用行与结果行（`renderCall` / `renderResult`） |
 | `lib/tui/progress-widget.ts` | `progress` 的进展行（`ctx.ui.setWidget`，编辑器上方） |
-| `lib/tui/bg-widget.ts` | pi-bg 的在跑任务清单（`ctx.ui.setWidget`，编辑器下方；服务只用 `◆` 标记，耗时列对齐、每秒刷新） |
+| `lib/tui/bg-widget.ts` | pi-bg 的在跑任务清单（`ctx.ui.setWidget`，编辑器下方；服务只用 `◆` 标记，耗时列对齐，5 分钟内每秒 / 5–60 分钟每 15 秒 / 1 小时以上每 1 分钟刷新） |
 | `lib/tui/progress-history.ts` | `/progress` 的结果卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/agent-tree.ts` | `/agent list` 的树卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/bg-info.ts` | `/bg` 与 `/bg show` 的后台任务卡片（`pi.appendEntry` + `registerEntryRenderer`） |

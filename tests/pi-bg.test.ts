@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
 import {
 	KEEP_FINISHED,
@@ -23,6 +23,7 @@ import {
 	startText,
 	statusText,
 	tuiStatusText,
+	widgetElapsedText,
 } from "../extensions/lib/bg/format.ts";
 
 function job(overrides: Partial<BgJob> = {}): BgJob {
@@ -123,6 +124,17 @@ test("耗时格式：一位小数 → 整秒 → 分秒", () => {
 	assert.equal(elapsedText(3_600_000), "1h00m");
 	assert.equal(elapsedText(3_725_000), "1h02m");
 	assert.equal(elapsedText(-5), "0.0s");
+});
+
+test("widget 耗时格式：整秒，不显示一位小数", () => {
+	assert.equal(widgetElapsedText(3_240), "3s");
+	assert.equal(widgetElapsedText(9_600), "10s");
+	assert.equal(widgetElapsedText(42_400), "42s");
+	assert.equal(widgetElapsedText(59_600), "1m00s");
+	assert.equal(widgetElapsedText(63_000), "1m03s");
+	assert.equal(widgetElapsedText(3_600_000), "1h00m");
+	assert.equal(widgetElapsedText(3_725_000), "1h02m");
+	assert.equal(widgetElapsedText(-5), "0s");
 });
 
 test("状态行带上退出码与耗时", () => {
@@ -241,7 +253,14 @@ test("/bg 卡片：在跑全显，已完成只取最新 5 条", () => {
 import { createActivityView } from "../extensions/lib/activity.ts";
 import { captureCodemodeTool, registerPiBg } from "../extensions/pi-bg.ts";
 import { BG_INFO_ENTRY, visibleJobs } from "../extensions/lib/tui/bg-info.ts";
-import { BG_WIDGET_KEY, renderBgWidget } from "../extensions/lib/tui/bg-widget.ts";
+import {
+	BG_WIDGET_KEY,
+	createBgWidget,
+	renderBgWidget,
+	widgetRefreshIntervalMs,
+	type BgWidgetData,
+	type BgWidgetHandle,
+} from "../extensions/lib/tui/bg-widget.ts";
 import { backgroundResultRenderer } from "../extensions/lib/tui/bg-tools.ts";
 import { VisualTailPreview, stripTruncationFooter, truncationWarning } from "../extensions/lib/tui/visual-tail.ts";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -265,12 +284,16 @@ interface FakePi {
 	messageRenderers: Map<string, any>;
 	entryRenderers: Map<string, any>;
 	widgets: WidgetCall[];
+	/** 当前挂载的 widget 组件（假 UI 像 pi 一样在 setWidget 时同步调用工厂）。 */
+	widget: BgWidgetHandle | undefined;
+	/** 假 TUI 的 requestRender 调用次数。 */
+	renderRequests: number;
 }
 
 /** 一次 `ctx.ui.setWidget` 调用；`content` 为 undefined 表示撤掉 widget。 */
 interface WidgetCall {
 	key: string;
-	content?: ((tui: any, theme: any) => { render(width: number): string[] }) | undefined;
+	content?: ((tui: any, theme: any) => BgWidgetHandle) | undefined;
 	options?: { placement?: string };
 }
 
@@ -311,6 +334,22 @@ function fakePi(active: string[] = ["bash", "codemode"]): FakePi {
 	const entryRenderers = new Map<string, any>();
 	const widgets: WidgetCall[] = [];
 	const events = fakeEvents();
+	const fake: FakePi = {
+		pi: undefined as unknown as ExtensionAPI,
+		events,
+		tools,
+		commands,
+		sent,
+		handlers,
+		entries,
+		captured,
+		settings,
+		messageRenderers,
+		entryRenderers,
+		widgets,
+		widget: undefined,
+		renderRequests: 0,
+	};
 	const pi = {
 		registerTool: (def: any) => {
 			captured.push(def);
@@ -333,7 +372,8 @@ function fakePi(active: string[] = ["bash", "codemode"]): FakePi {
 		getActiveTools: () => [...active],
 		events,
 	} as unknown as ExtensionAPI;
-	return { pi, events, tools, commands, sent, handlers, entries, captured, settings, messageRenderers, entryRenderers, widgets };
+	fake.pi = pi;
+	return fake;
 }
 
 /** 注册扩展并跑一次 `session_start`：工具是在那里注册的。 */
@@ -369,6 +409,9 @@ function setup(
 			ui: {
 				setWidget(key: string, content: WidgetCall["content"], widgetOptions?: WidgetCall["options"]) {
 					fake.widgets.push({ key, content, options: widgetOptions });
+					// 像 pi 的 setExtensionWidget 一样：先 dispose 旧组件，再同步调用工厂。
+					fake.widget?.dispose();
+					fake.widget = content ? content({ requestRender: () => (fake.renderRequests += 1) }, WIDGET_THEME) : undefined;
 				},
 			},
 		},
@@ -941,15 +984,10 @@ const WIDGET_THEME = {
 	bold: (text: string) => text,
 } as any;
 
-/** 组件只需要 `requestRender`；1s 刷新定时器在测试里不需要真的画帧。 */
-const WIDGET_TUI = { requestRender: () => undefined } as any;
-
-/** 把最后一次 widget 调用渲染成行（停掉行尾空格）。 */
+/** 把当前挂载的 widget 渲染成行（停掉行尾空格）。 */
 function renderWidget(fake: FakePi, width = 80): string[] {
-	const call = fake.widgets.at(-1);
-	assert.ok(call, "应该调用过 setWidget");
-	assert.ok(call.content, "widget 应该挂着，而不是被撤掉");
-	return call.content(WIDGET_TUI, WIDGET_THEME).render(width).map((line) => line.trimEnd());
+	assert.ok(fake.widget, "widget 应该挂着，而不是被撤掉");
+	return fake.widget.render(width).map((line) => line.trimEnd());
 }
 
 /** 目前真正挂出来的 widget 调用（`content === undefined` 是撤掉）。 */
@@ -1074,6 +1112,9 @@ test("旧顶层 pi-bg 键不再读取", () => {
 			ui: {
 				setWidget(key: string, content: WidgetCall["content"], widgetOptions?: WidgetCall["options"]) {
 					fake.widgets.push({ key, content, options: widgetOptions });
+					// 像 pi 的 setExtensionWidget 一样：先 dispose 旧组件，再同步调用工厂。
+					fake.widget?.dispose();
+					fake.widget = content ? content({ requestRender: () => (fake.renderRequests += 1) }, WIDGET_THEME) : undefined;
 				},
 			},
 		},
@@ -1137,10 +1178,10 @@ test("widget 混了 codemode_bg 时耗时列上下对齐，全是 bash_bg 时不
 		80,
 		{
 			tasks: [
-				{ id: "0e91de04", kind: "bash_bg", label: "sleep 300", elapsed: "58s" },
-				{ id: "d4073b87", kind: "codemode_bg", label: "await tools.bash()", elapsed: "4.0s" },
+				{ id: "0e91de04", kind: "bash_bg", label: "sleep 300", elapsed: "58s", elapsedMs: 58_000 },
+				{ id: "d4073b87", kind: "codemode_bg", label: "await tools.bash()", elapsed: "4s", elapsedMs: 4_000 },
 			],
-			services: [{ id: "9c0ffee1", kind: "bash_bg", label: "node server.js", elapsed: "1h04m" }],
+			services: [{ id: "9c0ffee1", kind: "bash_bg", label: "node server.js", elapsed: "1h04m", elapsedMs: 3_840_000 }],
 		},
 		WIDGET_THEME,
 	);
@@ -1168,6 +1209,156 @@ test("widget 在 40 列窄终端下不溢出，且保住摘要", () => {
 	assert.ok(lines[0]!.includes("bash_bg"), lines[0]);
 	assert.ok(lines[0]!.includes("1m03s"), lines[0]);
 	assert.ok(lines[0]!.includes("xxxx"), lines[0]);
+});
+
+test("widget 刷新间隔按最短耗时分级：5 分钟内 1s、5–60 分钟 15s、1 小时以上 60s", () => {
+	assert.equal(widgetRefreshIntervalMs([0]), 1_000);
+	assert.equal(widgetRefreshIntervalMs([299_999]), 1_000);
+	assert.equal(widgetRefreshIntervalMs([300_000]), 15_000);
+	assert.equal(widgetRefreshIntervalMs([3_599_999]), 15_000);
+	assert.equal(widgetRefreshIntervalMs([3_600_000]), 60_000);
+	// 多个任务按最短耗时（刷得最勤的那档）算
+	assert.equal(widgetRefreshIntervalMs([3_600_000, 10_000]), 1_000);
+	assert.equal(widgetRefreshIntervalMs([]), 60_000);
+});
+
+test("widget 缓存渲染行，按 1s 采样并在行变化时请求重绘", () => {
+	mock.timers.enable({ apis: ["setTimeout"] });
+	let reads = 0;
+	let renders = 0;
+	let elapsedMs = 3_000;
+	const widget = createBgWidget(
+		{ requestRender: () => (renders += 1) } as any,
+		() => {
+			reads += 1;
+			return {
+				tasks: [
+					{
+						id: "b3f1a2c4",
+						kind: "bash_bg",
+						label: "npm test",
+						elapsed: widgetElapsedText(elapsedMs),
+						elapsedMs,
+					},
+				],
+				services: [],
+			};
+		},
+		WIDGET_THEME,
+	);
+	try {
+		const first = widget.render(80);
+		assert.equal(reads, 1);
+		assert.ok(first[0]!.includes("3s"), first[0]);
+
+		// 其它 UI 帧触发的 render 直接命缓存，不重新读数据
+		assert.equal(widget.render(80), first);
+		assert.equal(reads, 1);
+		assert.equal(renders, 0);
+
+		elapsedMs = 4_000;
+		mock.timers.tick(999);
+		assert.equal(reads, 1);
+		mock.timers.tick(1);
+		assert.equal(reads, 2);
+		assert.equal(renders, 1);
+		const next = widget.render(80);
+		assert.ok(next[0]!.includes("4s"), next[0]);
+		assert.equal(reads, 2);
+	} finally {
+		widget.dispose();
+		mock.timers.reset();
+	}
+});
+
+test("widget 按耗时分级调度，refresh() 立即重采样，1 小时后降到 60s", () => {
+	mock.timers.enable({ apis: ["setTimeout"] });
+	let reads = 0;
+	let renders = 0;
+	let elapsedMs = 300_000;
+	const widget = createBgWidget(
+		{ requestRender: () => (renders += 1) } as any,
+		() => {
+			reads += 1;
+			return {
+				tasks: [
+					{
+						id: "b3f1a2c4",
+						kind: "bash_bg",
+						label: "npm test",
+						elapsed: widgetElapsedText(elapsedMs),
+						elapsedMs,
+					},
+				],
+				services: [],
+			};
+		},
+		WIDGET_THEME,
+	);
+	try {
+		widget.render(80);
+		assert.equal(reads, 1);
+		mock.timers.tick(14_999);
+		assert.equal(reads, 1);
+		mock.timers.tick(1);
+		assert.equal(reads, 2);
+
+		// 任务集合变化：refresh 请求一帧，下一次 render 重采样并按新耗时重排定时器
+		elapsedMs = 3_600_000;
+		widget.refresh();
+		assert.equal(renders, 1);
+		const lines = widget.render(80);
+		assert.equal(reads, 3);
+		assert.ok(lines[0]!.includes("1h00m"), lines[0]);
+		assert.equal(renders, 1);
+
+		mock.timers.tick(59_999);
+		assert.equal(reads, 3);
+		mock.timers.tick(1);
+		assert.equal(reads, 4);
+
+		widget.dispose();
+		const before = reads;
+		mock.timers.tick(120_000);
+		assert.equal(reads, before, "dispose 后停表");
+	} finally {
+		widget.dispose();
+		mock.timers.reset();
+	}
+});
+
+test("任务生命周期变化复用同一个 widget 组件，不重复 setWidget", async () => {
+	const fake = setup({ hasUI: true });
+	const ctx = { executeTool: () => new Promise(() => undefined) };
+
+	const started1 = await fake.tools
+		.get("bash_bg")!
+		.execute("call-1", { command: "sleep 60" }, undefined, undefined, ctx);
+	const firstWidget = fake.widget;
+	assert.ok(firstWidget, "第一个任务挂上 widget");
+	const mountCalls = shownWidgets(fake).length;
+	assert.equal(mountCalls, 1);
+
+	const started2 = await fake.tools
+		.get("bash_bg")!
+		.execute("call-2", { command: "sleep 60" }, undefined, undefined, ctx);
+	assert.equal(fake.widget, firstWidget, "第二个任务复用同一组件");
+	assert.equal(shownWidgets(fake).length, mountCalls, "不重新 setWidget");
+	assert.ok(fake.renderRequests >= 1, "refresh 请求一帧");
+	assert.equal(renderWidget(fake).length, 2);
+
+	await fake.tools
+		.get("bg_ops")!
+		.execute("call-3", { action: "kill", id: started1.details.jobs[0].id }, undefined, undefined, ctx);
+	assert.equal(fake.widget, firstWidget);
+	assert.equal(shownWidgets(fake).length, mountCalls);
+	assert.equal(renderWidget(fake).length, 1);
+
+	await fake.tools
+		.get("bg_ops")!
+		.execute("call-4", { action: "kill", id: started2.details.jobs[0].id }, undefined, undefined, ctx);
+	assert.equal(fake.widget, undefined, "0 个在跑时撤掉 widget");
+	assert.equal(shownWidgets(fake).length, mountCalls);
 });
 
 test("finite background tasks stop at the hard runtime cap", async () => {

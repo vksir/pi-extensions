@@ -400,6 +400,31 @@ export function tokenArgumentCompletions(prefix: string): AutocompleteItem[] | n
 
 // ─── 扩展 ───
 
+/** footer 每帧渲染；`pi.getSettings()` 会 structuredClone 整份设置，所以按这个 TTL 缓存开关。 */
+export const AUTO_COMPACT_CACHE_MS = 5_000;
+
+/**
+ * 缓存自动压缩开关读取。footer 在流式过程中每帧 render，逐帧深拷贝整份 settings 是当前最确定的
+ * 每帧开销；pi 没有 settings 变更事件，所以用短 TTL 换新鲜度（`/settings` 切换后最多延迟一个
+ * TTL 反映到 `(auto)` 角标）。
+ */
+export function createAutoCompactReader(
+	read: () => boolean,
+	now: () => number = Date.now,
+	ttlMs = AUTO_COMPACT_CACHE_MS,
+): () => boolean {
+	let cachedAt = -Infinity;
+	let cached: boolean | undefined;
+	return () => {
+		const at = now();
+		if (cached === undefined || at < cachedAt || at - cachedAt >= ttlMs) {
+			cached = read();
+			cachedAt = at;
+		}
+		return cached;
+	};
+}
+
 export default function (pi: ExtensionAPI) {
 	if (!isExtensionEnabled(pi, SETTINGS_KEY)) return;
 
@@ -413,9 +438,10 @@ export default function (pi: ExtensionAPI) {
 	// footer 只在交互模式下可换：默认 footer 原样保留，多一段首字时间与输出速率。
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
+		const isAutoCompactEnabled = createAutoCompactReader(() => pi.getSettings().compaction?.enabled ?? true);
 		ctx.ui.setFooter((_tui, _theme, footerData) =>
 			createRateFooter(ctx, footerData, {
-				isAutoCompactEnabled: () => pi.getSettings().compaction?.enabled ?? true,
+				isAutoCompactEnabled,
 				firstTokenMs: (requestTimestamp) => firstToken.firstTokenMs(requestTimestamp),
 			}),
 		);

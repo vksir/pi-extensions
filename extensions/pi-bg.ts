@@ -40,8 +40,8 @@
  * `[Full output: … Truncated: showing X of Y lines]`。模型看到的正文不变，仍由内置工具截断。
  *
  * 在跑的任务另有一块常驻清单：编辑器下方的 widget（`lib/tui/bg-widget.ts`）按启动序列出普通
- * 任务与 `service` 两段，耗时每秒刷新；0 个在跑时整块撤掉。`settings.json` 的 `extensionSetting.pi-bg.hud`
- * 是它的开关，`/bg` 仍是完整列表。
+ * 任务与 `service` 两段，耗时 5 分钟内每秒、5–60 分钟每 15 秒、1 小时以上每 1 分钟刷新；
+ * 0 个在跑时整块撤掉。`settings.json` 的 `extensionSetting.pi-bg.hud` 是它的开关，`/bg` 仍是完整列表。
  *
  * 存续域与会话绑定：`/new`、`/reload`、`/resume`、`/fork`、退出都会触发 `session_shutdown`，
  * 一律 abort 在跑任务；`/new` 与 `/reload` 还会重建扩展实例，任务表随之清空。唯一不伴随
@@ -92,7 +92,7 @@ import {
 } from "./lib/bg/format.ts";
 import { BG_INFO_ENTRY, bgInfoEntryRenderer, type BgInfoEntry } from "./lib/tui/bg-info.ts";
 import { BG_MESSAGE, bgMessageRenderer, type BgMessageDetails } from "./lib/tui/bg-message.ts";
-import { BG_WIDGET_KEY, createBgWidget } from "./lib/tui/bg-widget.ts";
+import { BG_WIDGET_KEY, createBgWidget, type BgWidgetHandle } from "./lib/tui/bg-widget.ts";
 import {
 	backgroundCallRenderer,
 	backgroundResultRenderer,
@@ -191,6 +191,10 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 	let hudOn = true;
 	/** 有 UI 的上下文；非交互模式下 `hasUI` 为假，清单静默跳过。 */
 	let uiCtx: ExtensionContext | undefined;
+	/** 已挂到 UI 的清单组件；生命周期变化只调 refresh，不换新组件和定时器。 */
+	let hudWidget: BgWidgetHandle | undefined;
+	/** 清单当前是否挂在 UI 上；无变化的 setWidget 调用直接跳过。 */
+	let hudMounted = false;
 	/** 嵌套调用的 toolCallId：脚本或其它工具发起的调用永不晋升。 */
 	const nestedCalls = new Set<string>();
 	/** 晋升那一行的原始 partial 结果，只给 TUI 渲染用，不进 transcript。 */
@@ -212,26 +216,50 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		syncHud();
 	};
 
+	/** 撤掉当前清单并停表；pi 的 setWidget(undefined) 也会 dispose，这里重复调用是幂等的。 */
+	function clearHud(): void {
+		hudWidget?.dispose();
+		hudWidget = undefined;
+		hudMounted = false;
+	}
+
 	/**
 	 * 把在跑清单同步到编辑器下方的 widget。任务表的所有生命周期变化（新建 / 晋升 /
 	 * kill / 结束 / 重绑定）都要经过 `publishActivity()`，所以这里只管「现在画什么」：
 	 * 没有 UI、开关关掉、会话已关闭或 0 个在跑时一律撤掉。
 	 *
-	 * 每次同步都换一个新组件；pi 换 widget 时会 dispose 旧的，1s 刷新定时器不会泄漏。
+	 * 组件只挂一次：任务表变化时调 `refresh()` 重采样，不重建组件和定时器；
+	 * 只有挂载状态真的变化才调 `setWidget`。
 	 */
 	function syncHud(): void {
 		const ctx = uiCtx;
 		if (!ctx?.hasUI) return;
 		try {
 			if (!hudOn || closed || runningJobs(jobs).length === 0) {
-				ctx.ui.setWidget(BG_WIDGET_KEY, undefined);
+				if (hudMounted) ctx.ui.setWidget(BG_WIDGET_KEY, undefined);
+				clearHud();
 				return;
 			}
-			ctx.ui.setWidget(BG_WIDGET_KEY, (tui, theme) => createBgWidget(tui, () => bgWidgetData(jobs), theme), {
-				placement: "belowEditor",
-			});
+			if (hudMounted && hudWidget) {
+				hudWidget.refresh();
+				return;
+			}
+			hudMounted = true;
+			let created: BgWidgetHandle | undefined;
+			ctx.ui.setWidget(
+				BG_WIDGET_KEY,
+				(tui, theme) => {
+					created = createBgWidget(tui, () => bgWidgetData(jobs), theme);
+					hudWidget = created;
+					return created;
+				},
+				{ placement: "belowEditor" },
+			);
+			// 真实 pi 在 setWidget 内同步调用工厂；没调用（假 UI 或异常路径）时恢复未挂载状态。
+			if (!created) clearHud();
 		} catch {
 			// UI 已经拆掉（shutdown / 非交互）：没有需要显示的，也不必报错。
+			clearHud();
 		}
 	}
 
@@ -249,6 +277,8 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 
 	pi.on("session_start", (_event, ctx) => {
 		closed = false;
+		// 重绑定会重建 UI 上下文，旧组件已经由 pi 清掉；这里停表后按当前任务表重挂。
+		clearHud();
 		sessionCwd = ctx.cwd || process.cwd();
 		uiCtx = ctx;
 		const settings = readExtensionSettings<PiBgSettings>(pi, SETTINGS_KEY);
@@ -276,6 +306,7 @@ export function registerPiBg(pi: ExtensionAPI, codemode: ToolDefinition | null, 
 		}
 		// closed 为真，publishActivity(true) 仍会发一次归零快照并撑掉 widget。
 		publishActivity(true);
+		clearHud();
 		uiCtx = undefined;
 	});
 

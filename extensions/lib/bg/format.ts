@@ -13,15 +13,24 @@ import { type BgJob, type BgStatus, originLabel } from "./jobs.ts";
 /** 完成消息的空输出占位，对齐内置 bash 的 `(no output)`。 */
 const EMPTY_OUTPUT = piBgPrompt.results.noOutput();
 
-/** 毫秒 → `3.2s` / `42s` / `1m03s` / `1h04m`。服务可以跑几小时，所以有小时段。 */
+/** 整秒以上的耗时片段：`42s` / `1m03s` / `1h04m`（服务可以跑几小时，所以有小时段）。 */
+function coarseElapsedText(totalSeconds: number): string {
+	if (totalSeconds < 60) return `${totalSeconds}s`;
+	if (totalSeconds < 3600) return `${Math.floor(totalSeconds / 60)}m${String(totalSeconds % 60).padStart(2, "0")}s`;
+	const minutes = Math.floor((totalSeconds % 3600) / 60);
+	return `${Math.floor(totalSeconds / 3600)}h${String(minutes).padStart(2, "0")}m`;
+}
+
+/** 毫秒 → `3.2s` / `42s` / `1m03s` / `1h04m`。静态卡片与消息用，10 秒内保留一位小数。 */
 export function elapsedText(ms: number): string {
 	const secs = Math.max(0, ms) / 1000;
 	if (secs < 10) return `${secs.toFixed(1)}s`;
-	const total = Math.round(secs);
-	if (total < 60) return `${total}s`;
-	if (total < 3600) return `${Math.floor(total / 60)}m${String(total % 60).padStart(2, "0")}s`;
-	const minutes = Math.floor((total % 3600) / 60);
-	return `${Math.floor(total / 3600)}h${String(minutes).padStart(2, "0")}m`;
+	return coarseElapsedText(Math.round(secs));
+}
+
+/** 在跑清单用的整秒格式：`3s` / `42s` / `1m03s` / `1h04m`，与分级刷新对齐。 */
+export function widgetElapsedText(ms: number): string {
+	return coarseElapsedText(Math.round(Math.max(0, ms) / 1000));
 }
 
 export function statusLabel(status: BgStatus): string {
@@ -141,16 +150,20 @@ function jobInput(job: BgJob): string {
 
 /**
  * 编辑器下方 widget 的数据：只收在跑任务，普通任务与服务分开两段（服务的存活语义不同）。
- * 耗时在每次渲染时重算，所以这个函数每次渲染都会被调用一次。
+ * 耗时在每次采样时重算；elapsedMs 交给 widget 决定下一次刷新间隔。
  */
 export function bgWidgetData(jobs: readonly BgJob[]): BgWidgetData {
 	const running = jobs.filter((job) => job.status === "running").sort((left, right) => left.startedAt - right.startedAt);
-	const row = (job: BgJob): BgWidgetRow => ({
-		id: job.id,
-		kind: originLabel(job),
-		label: job.label,
-		elapsed: elapsedText(Date.now() - job.startedAt),
-	});
+	const row = (job: BgJob): BgWidgetRow => {
+		const elapsedMs = Math.max(0, Date.now() - job.startedAt);
+		return {
+			id: job.id,
+			kind: originLabel(job),
+			label: job.label,
+			elapsed: widgetElapsedText(elapsedMs),
+			elapsedMs,
+		};
+	};
 	return {
 		tasks: running.filter((job) => job.service !== true).map(row),
 		services: running.filter((job) => job.service === true).map(row),

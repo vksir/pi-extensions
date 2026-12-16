@@ -102,6 +102,7 @@ footer 状态行里多一段首字时间与输出速率，位置在缓存读取�
 - 首字时间（TTFT）= 第一个内容块到达时刻 − 请求开始时刻。请求开始用的是 assistant 消息的 `timestamp`（provider 发请求前打的点），所以包含网络往返与排队，正是用户等待首字的时间。一秒以内显示毫秒（`850ms`），再长显示秒（`1.2s`）。它只能在流式过程中测，所以只记内存里的最近一次：重启、切会话、老会话里的消息都不显示——此时只剩速率一段。
 - 速率 = 最近一次完成的 assistant 响应的 output ÷ 该次耗时（`AssistantMessage.durationMs`，token/秒），两位数以上取整，个位数保留一位小数；老会话里的消息没有耗时记录，往前找最近一条有的。流式过程中显示的是上一次响应的首字时间与速率，本轮结束后更新。
 - 两段都取自同一条 assistant 消息；消息没带耗时（比如老会话）时，首字时间也一并隐身，避免张冠李戴。
+- footer 每帧都会渲染，`pi.getSettings()` 又会深拷贝整份设置，所以自动压缩开关按 5 秒 TTL 缓存；`/settings` 切换后 `(auto)` 角标最多延迟 5 秒更新。
 
 pi 没有给 footer 留插槽，`setFooter` 只能整体替换，所以 `lib/footer-rate.ts` 用内置 `FooterComponent` 渲染原状态行，只往里面插一段首字时间与速率：路径、用量、命中率、上下文占比、模型右对齐、扩展状态行仍由 pi 自己管。插入多出的宽度从模型名前的留白里扣回，窄终端上留白不够才截断。代价是扩展上下文拿不到的几段不显示：虚拟模型的路由结果（`→ 物理模型`）与订阅标记（`(sub)`）。
 
@@ -236,7 +237,7 @@ node --test 'tests/herdr.test.ts' 'tests/pi-btw.test.ts' 'tests/session-snapshot
 两个后台工具都是内置工具的**薄壳**：真正的执行委托给 `bash` / `codemode`（`ctx.executeTool`），因此截断（`bash` 是尾部 2000 行 / 50KB + 全文临时文件；`codemode` 是它自己的 10k token 预算）、退出码、结构化输出、`tool_call` hook 与权限检查全部与内置逐字一致；后台脚本里调 `tools.*` 的语义也与 `codemode` 相同。为什么不自研、也不做成 `bash` 的一个参数，见 [ADR-0006](docs/adr/0006-bg-tools-delegate-to-builtin.md)。
 
 - **TUI 回显与内置 bash 工具一致**：完成消息卡片、`bg_ops show` 的工具结果、`/bg show` 的卡片，折叠时都只画最后 5 个视觉行（按终端宽度折行后的行）并在顶部提示 `ctrl+o to expand`；输出被内置工具截断时，正文末尾的脚注改画成 `[Full output: … Truncated: showing X of Y lines]` 一行。模型看到的正文不变：`bash_bg` 继承内置 bash 的尾部截断，`codemode_bg` 继承 codemode 的 token 截断。实现集中在 `lib/tui/visual-tail.ts`。
-- **在跑清单常驻在编辑器下方**：`bash_bg` / `codemode_bg` / 晋升出来的任务一行一个，形如 `● 3706cd52  bash_bg  2m18s  npm test`，耗时每秒刷新；普通任务在前、常驻服务在后，服务只用标记 `◆` 区分（普通任务是 `●`，不再写 `(service)`）。来源标签与耗时列宽都取本次要画的最长值，所以混了 `codemode_bg`、耗时长短不一时，耗时和后面的命令（摘要）都上下对齐；全是 `bash_bg` 且耗时同长时不多补空格。窄于 64 列放弃对齐，把宽度留给摘要。任务最多 3 行、服务 2 行，多出的收成 `... N more`（与 `bg_ops list` 同一写法）；0 个在跑时整块消失，不留空行。关闭后工具、`/bg` 与回传都不受影响。
+- **在跑清单常驻在编辑器下方**：`bash_bg` / `codemode_bg` / 晋升出来的任务一行一个，形如 `● 3706cd52  bash_bg  2m18s  npm test`；耗时用整秒，5 分钟内每秒刷新，5–60 分钟每 15 秒刷新，1 小时以上每 1 分钟刷新。卡片有渲染缓存，其它 UI 帧不重复算耗时，任务生命周期变化时复用同一组件只推一帧。普通任务在前、常驻服务在后，服务只用标记 `◆` 区分（普通任务是 `●`，不再写 `(service)`）。来源标签与耗时列宽都取本次要画的最长值，所以混了 `codemode_bg`、耗时长短不一时，耗时和后面的命令（摘要）都上下对齐；全是 `bash_bg` 且耗时同长时不多补空格。窄于 64 列放弃对齐，把宽度留给摘要。任务最多 3 行、服务 2 行，多出的收成 `... N more`（与 `bg_ops list` 同一写法）；0 个在跑时整块消失，不留空行。关闭后工具、`/bg` 与回传都不受影响。
 - 启动返回只有一行 `bg_job b3f1a2c4 started in background.`（TUI 结果行：`service: true` 时末尾多一段 `(service)`），完整结果**不**出现在 tool result 里，而是任务结束时以自定义消息 `pi-bg` 回传：头行 `[bg_job b3f1a2c4] bash_bg · npm test — done · exit 0 · 12s`，空行后是内置工具的原样输出（空输出为 `(no output)`）。
 - 回传走 `pi.sendMessage(..., { deliverAs: "steer", triggerTurn: true })`：不打断当前 LLM 调用，当前 turn 的工具跑完、下次调用前投递；agent 空闲时立刻起一轮。
 - **有限任务 1 小时硬上限**：`bash_bg` / `codemode_bg` 的普通任务最多跑 1 小时，到点中止并按失败回传；前台晋升的任务从原始调用开始算同一小时。`service: true` 表示常驻服务，没有这个上限，也不计入活动状态的 working；它仍然占用并发名额、结束后照常回传。
