@@ -259,3 +259,26 @@ _Avoid_: 信封、header、前缀、metadata、标记、result
 **会话推导 (derived session id)**：
 子 agent 的 pi 会话 id 由 agent id 确定性推导为 `pi-<agent id>`；resume 时按它扫 `sessions/*/` 找会话文件，不需要任何登记表。根 agent 反过来：id 是从自己的会话 id 尾部截出来的。
 _Avoid_: 映射表、registry、session 映射
+
+
+### 群聊（pi-herdr-agent）
+
+**群 (group)**：
+同一 hc core 内多个 agent 共享的聊天空间，有唯一群 id（`g` + 5 位十六进制）、可选的群名（仅供人工查看）、建群者、群主与成员表；数据存于 hc 文档 `gr.<gid>`，索引 `gr.index`，成员状态 `gp.<agentId>`。群名不进入模型可见文案。
+_Avoid_: 频道、房间、team
+
+**群主 (owner)**：
+对群负责的群成员。建群者不自动成为群主；空群第一次 `add` 的成员自动成为群主，可用 `group_ops owner` 转让给当前成员。群主终止时群自动删除；全员停止且无待处理 `@` 时收到静默通知。
+_Avoid_: admin、创建者、群管理员
+
+**管理信息 (group management info)**：
+群 id、群主、自己的身份与完整 role、当前全部成员及其完整 role 的文本。进群、加人、删人、改 role、指定群主时直接注入每个成员上下文，不截断、不折叠、不归档。
+_Avoid_: 群配置、roster 快照、成员列表（指代不清时用全称）
+
+**群消息 (group message)**：
+群聊里的一条发言（seq、发送方 id/名称、时间、正文、mentions）。被 `@` 的成员只收到自己游标之后的未读增量；历史超过 `groupHistoryMaxBytes`（默认 50 KiB）时从最旧端整条移入 `pi-herdr-agent/groups/<gid>.log` 归档文件，保留最新消息。
+_Avoid_: 群聊记录、chat log
+
+**静默通知 (quiet notice)**：
+群内所有成员都停止轮次、没有待处理 `@` 且 `head > ownerNotifiedSeq` 时发给群主的一条 `kind="idle"` 群通知；同一 head 只通知一次。
+_Avoid_: 空闲提醒、idle 通知

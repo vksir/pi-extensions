@@ -284,10 +284,11 @@ node --test 'tests/pi-bg.test.ts'
 
 子 agent 跑在 herdr-core（hc）的终端树里：每个 agent 都是 headless hc 终端里一个**交互式 pi** 进程，herdr-app 把它挂在父 tab 下当 sub-agent 显示（`agent.focus` 可临时给它一个 pane），pi 退出即销毁终端。只在 herdr app + hc 环境注册（`HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET` 都在）。设计取舍见 [ADR-0007](docs/adr/0007-herdr-subagents-live-in-hc-terminal-tree.md)；活动状态、OSC 适配与 bg/cron 门禁见 [ADR-0017](docs/adr/0017-activity-state-and-osc-status.md)。
 
-两个工具：
+三个工具（加一个群聊工具）：
 
 - `agent { prompt, name?, model?, thinking?, cwd?, resume?, destroy_time? }`：拉起子 agent，等 pi 就绪且 prompt 送达后返回 id / name，不等结果。`name` 是 hc 终端名（侧边栏显示），1–32 位 `[a-z0-9._-]`、活终端间唯一，非法或重名直接报错；省略用 agent id。`model` / `thinking` 省略时继承父 agent 当前值。`cwd` 是子 agent 的工作目录，相对路径按自己 cwd 解析，目录不存在就递归建；省略用自己的。答案不会自动回来：子 agent 要用 `agent_ops send` 发给你。`destroy_time` 控制空闲销毁（见下文），默认 180 秒，`0` 表示永不销毁。
-- `agent_ops { action, id?, message?, type? }`：`list`（只看得到自己、一级父、一级子、兄弟）、`send`（发给任意 agent，派活与回信用它；`type` 取 `ask`（默认，要回）、`send`（不用回）或 `reply`（回答），不检查对方状态）、`kill`（只能结束自己的后代；先发 ctrl+d 请它自己退出，宽限内没走再硬杀）。派发规则见下。
+- `agent_ops { action, id?, message?, type? }`：`list`（只看得到自己、一级父、一级子、兄弟）、`send`（发给任意 agent 或群 id；发给群时 `type` 被忽略，正文里的 `@id` / `@name` 触发成员；发给 agent 时 `type` 取 `ask`（默认，要回）、`send`（不用回）或 `reply`（回答），不检查对方状态）、`kill`（只能结束自己的后代；先发 ctrl+d 请它自己退出，宽限内没走再硬杀）。派发规则见下。
+- `group_ops { action, group?, name?, id?, role? }`：群聊管理。`create` 建空群（记录建群者，不自动入群/当群主）；`add` / `remove` / `role` 管理成员与完整 role 文本，空群第一个进群的成员自动成为群主；`owner` 把群主指定给某个现有成员；`list` / `show` 查询；`delete` 删除。修改类动作允许群主或建群者调用，发群消息要求是群成员。
 
 消息格式：
 
@@ -330,19 +331,28 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 - 子 agent settle 时保留 pi 内置 reporter 的原生 OSC `done`；herdr app 的 agents mod 会把没有 pane 的子 agent 显示成 `idle`（结果已交给父代理，父代理的 `done` 才是新闻），有 pane 的子 agent 保留自己的 `done`。扩展不再改写 stdout。
 - 中止（Esc）时没有「待办队列」这种东西，下一条消息进来才会重新开工；对方挂了会收到扩展补的 `type="notice"` 消息（见下文「等回信」）。
 
+群聊（同一 hc core 内）：
+
+- 群数据走 hc 文档：群 `gr.<gid>`、群索引 `gr.index`、成员状态 `gp.<agentId>`；群消息触发、管理信息更新和群通知复用 `am.<agentId>` 收件箱。被 `@` 的成员只收到自己游标之后的未读增量；管理信息（群 id、群主、自己的身份和完整成员表/role）在进群、加人、删人、改 role 时直接注入上下文，不折叠、不归档。
+- 群主必须是群成员；建群者不自动入群/当群主，第一个进群的成员默认成为群主，可用 `group_ops owner` 更换。群主终止（`session_shutdown(quit)` 或根 agent 切会话导致 id 变化）自动删除群；成员终止自动退群；成员在群期间不参与空闲销毁；仍在成员表但无 live 终端的成员被 `@` 时按 `pi-<id>` 自动 resume。所有成员停止且没有待处理 `@` 时给群主发一条群通知。
+- 群历史保留窗口按字节上限控制（默认 50 KiB，对齐 bash 的 50 KB）；超限时从最旧端整条消息移入 `~/.pi/agent/pi-herdr-agent/groups/<gid>.log`，绝不在消息中间截断；被触发成员看到截断提示和归档路径。群名只存文档/索引供人工查看，不进入模型可见文案。
+- 人工入口：`/group list`、`/group show <gid>`、`/group history <gid> [n]`、`/group export <gid>`（导出归档 + 保留窗口到系统 Temp 目录）。不提供用户侧建群/成员管理命令。
+
 `settings.json` 配置（改后 `/reload` 生效）：
 
 ```json
 {
 	"extensionSetting": {
 		"pi-herdr-agent": {
-			"maxDepth": 4
+			"maxDepth": 4,
+			"groupHistoryMaxBytes": 51200
 		}
 	}
 }
 ```
 
 - `maxDepth` 是树深上限：root 是 `0`，深度达到它就不再注册 `agent`。默认 `4`（五层）；`0` 表示连直接子 agent 也不允许。
+- `groupHistoryMaxBytes` 是群历史保留窗口字节上限，默认 `51200`（50 KiB，对齐 bash 工具）；超限按整条消息淘汰最旧消息到归档文件。
 - 上限整棵树共用一个：root 读配置后注入 `PI_AGENT_MAX_DEPTH`，子 agent 继承，子树 cwd 里的项目配置不会把树撑得比 root 允许的更深。
 
 回归测试：

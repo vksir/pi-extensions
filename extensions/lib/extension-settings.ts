@@ -95,6 +95,15 @@ export const EXTENSION_SETTING_SPECS: readonly ExtensionSettingSpec[] = [
 				min: 0,
 				max: 8,
 			},
+			{
+				key: "groupHistoryMaxBytes",
+				kind: "number",
+				label: "Group history max bytes",
+				defaultValue: 51200,
+				integer: true,
+				min: 1024,
+				max: 1048576,
+			},
 		],
 	},
 	{

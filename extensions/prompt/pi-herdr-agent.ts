@@ -14,6 +14,30 @@
 /** 错误结果的统一前缀。 */
 export const ERROR_PREFIX = "Error: ";
 
+/** 属性值清理：引号与尖括号会破坏属性，换行压掉。 */
+function attr(value: string): string {
+	return value.replace(/["<>\r\n]/g, "");
+}
+
+/** 每行非空正文缩进；空行保持空行。 */
+function indent(text: string, spaces = 4): string[] {
+	const prefix = " ".repeat(spaces);
+	return text.split("\n").map((line) => (line ? `${prefix}${line}` : line));
+}
+
+/** 单个成员元素；role 为空时自闭合。 */
+function memberElement(
+	indentSpaces: number,
+	tag: "you" | "member",
+	member: { id: string; name?: string; role?: string },
+): string[] {
+	const pad = " ".repeat(indentSpaces);
+	const name = member.name ? ` name="${attr(member.name)}"` : "";
+	const open = `${pad}<${tag} id="${attr(member.id)}"${name}`;
+	if (!member.role) return [`${open}/>`];
+	return [open, ...indent(member.role, indentSpaces + 2).map((line) => `${line}`), `${pad}</${tag}>`];
+}
+
 export const piHerdrAgentPrompt = {
 	// ─── 常驻·工具声明（每次请求随参数 schema 序列化） ───
 
@@ -36,13 +60,27 @@ export const piHerdrAgentPrompt = {
 			// 常驻·工具声明。三个动作的语义都写在这里。
 			description:
 				"The list action returns the running agents. " +
-				"The send action sends a message to an agent. " +
+				"The send action sends a message to an agent or a group. " +
 				"The kill action ends one of your own descendants.",
 			parameters: {
 				action: "One of: list, send, kill.",
-				id: "Agent id. Required for every action except list.",
+				id: "Agent id or group id. Required for every action except list.",
 				message: "Message for send.",
-				type: "Message kind: ask when you need an answer, send for a message that needs no reply, reply for an answer. Defaults to ask.",
+				type: "Message kind for an agent: ask when you need an answer, send for a message that needs no reply, reply for an answer. Defaults to ask. Ignored for a group.",
+			},
+		},
+		groupOps: {
+			// 常驻·工具声明。群聊管理工具；群名只供人工查看，不进入模型文案。
+			description:
+				"Create and manage group chats. create starts an empty group. The first member added becomes owner. " +
+				"add, remove, and role change members. owner sets the group owner. list and show query groups. " +
+				"delete removes a group. Only the group owner or creator can change the group.",
+			parameters: {
+				action: "One of: create, add, remove, role, owner, list, show, delete.",
+				group: "Group id. Required for add, remove, role, owner, show, and delete.",
+				name: "Group name for create. Display only.",
+				id: "Agent id for add, remove, role, and owner.",
+				role: "A member's role on add and role. Free text. Omit on role to clear it.",
 			},
 		},
 	},
@@ -87,6 +125,7 @@ export const piHerdrAgentPrompt = {
 			agent: "Start a sub-agent that reports back by message",
 			// 动作名与 action 的枚举值逐字一致，避免模型在两套词之间做映射。
 			agentOps: "List, message, or kill sub-agents",
+			groupOps: "Create and manage group chats",
 		},
 		/**
 		 * 常驻·系统提示词：Guidelines 段的规则。挂在 `agent_ops` 上——它全深度都有，
@@ -114,8 +153,64 @@ export const piHerdrAgentPrompt = {
 		/** 每次调用。`agent_ops send` 投递成功。 */
 		sent: (id: string, name: string) => `Sent to ${id} (${name}).`,
 
+		/** 每次调用。`agent_ops send` 发往群聊成功；triggered 为被 @ 的成员 id。 */
+		sentGroup: (id: string, triggered: readonly string[]) =>
+			triggered.length > 0
+				? `Sent to group ${id}. Triggered ${triggered.join(", ")}.`
+				: `Sent to group ${id}.`,
+
 		/** 每次调用。`agent_ops kill` 成功。 */
 		killed: (id: string) => `Killed agent ${id}.`,
+
+		/** 每次调用。`group_ops create` 成功。 */
+		groupCreated: (id: string) => `Created group ${id}.`,
+
+		/** 每次调用。`group_ops add` 成功。 */
+		groupAdded: (id: string, name: string, group: string) => `Added ${id} (${name}) to group ${group}.`,
+
+		/** 每次调用。`group_ops remove` 成功。 */
+		groupRemoved: (id: string, group: string) => `Removed ${id} from group ${group}.`,
+
+		/** 每次调用。`group_ops role` 设置 role 成功。 */
+		groupRoleSet: (id: string, group: string) => `Set role for ${id} in group ${group}.`,
+
+		/** 每次调用。`group_ops role` 清空 role 成功。 */
+		groupRoleCleared: (id: string, group: string) => `Cleared role for ${id} in group ${group}.`,
+
+		/** 每次调用。`group_ops owner` 指定群主成功。 */
+		groupOwnerSet: (group: string, id: string) => `Set owner of group ${group} to ${id}.`,
+
+		/** 每次调用。`group_ops delete` 成功。 */
+		groupDeleted: (group: string) => `Deleted group ${group}.`,
+
+		/** 每次调用。`group_ops list` 没有群。 */
+		groupListEmpty: () => "No groups.",
+
+		/** 每次调用。`group_ops list` 的行；表格型文本，允许 `·` 与 `—`。 */
+		groupListRow: (id: string, owner: string, members: number, head: number) =>
+			`${id} — owner ${owner} · ${members} members · ${head} messages`,
+
+		/** 每次调用。`group_ops show` 的头行。 */
+		groupShowHead: (id: string) => `group ${id}`,
+
+		/** 每次调用。`group_ops show` 的 owner 行。 */
+		groupShowOwner: (owner: string) => `owner: ${owner}`,
+
+		/** 每次调用。`group_ops show` 的消息计数行。 */
+		groupShowMessages: (head: number) => `messages: ${head}`,
+
+		/** 每次调用。`group_ops show` 的归档行。 */
+		groupShowArchive: (count: number, path: string) => `archive: ${count} messages at ${path}`,
+
+		/** 每次调用。`group_ops show` 没有归档。 */
+		groupShowArchiveNone: () => "archive: none",
+
+		/** 每次调用。`group_ops show` 的成员列表标题行。 */
+		groupShowMembersHead: () => "members:",
+
+		/** 每次调用。`group_ops show` 的成员行。 */
+		groupShowMember: (id: string, name: string, role?: string) =>
+			role ? `- ${id} (${name}): ${role}` : `- ${id} (${name})`,
 
 		errors: {
 			/** 每次调用。 */
@@ -162,6 +257,88 @@ export const piHerdrAgentPrompt = {
 			nameTaken: () => "name is already used by a running agent.",
 			spawnFailed: (message: string) => `could not start pi in a new terminal: ${message}`,
 			coreError: (kind: string, message: string) => `herdr-core ${kind}: ${message}`,
+			/** 每次调用。`group_ops` 缺 group 参数。 */
+			groupRequired: (action: string) => `group is required for ${action}.`,
+			/** 每次调用。群 id 不存在。 */
+			unknownGroup: (id: string) => `no group with id '${id}'.`,
+			/** 每次调用。不是群主也不是建群者。 */
+			notOwner: (group: string) => `you are not the owner or creator of group '${group}'.`,
+			/** 每次调用。不是群成员。 */
+			notMember: (group: string) => `you are not a member of group '${group}'.`,
+			/** 每次调用。目标 agent 不是群成员。 */
+			memberNotFound: (group: string, id: string) =>
+				`agent '${id}' is not a member of group '${group}'.`,
+			/** 每次调用。目标 agent 已经是群成员。 */
+			alreadyMember: (group: string, id: string) =>
+				`agent '${id}' is already a member of group '${group}'.`,
+			/** 每次调用。不能移除群主。 */
+			removeOwner: (group: string) => `the owner cannot be removed from group '${group}'.`,
+			/** 每次调用。单条群消息超过 hc 文档 1 MiB 硬上限。 */
+			groupMessageTooLarge: (group: string) => `message is too large for group '${group}'.`,
+		},
+	},
+
+	// ─── 每次投递·群聊模型可见内容（英文，群名与群主展示信息不进入这里） ───
+
+	messages: {
+		/**
+		 * 被 @ 触发时注入的未读增量卡片；body 为模型上下文里的 XML。
+		 * 旧消息只给截断提示和归档路径，管理信息另走 `groupManagement`。
+		 */
+		groupChat: (
+			groupId: string,
+			items: readonly { seq: number; from: string; name?: string; body: string }[],
+			options: { truncatedCount?: number; truncatedPath?: string } = {},
+		): string => {
+			const lines = [`<group_messages group="${attr(groupId)}">`];
+			if (options.truncatedCount && options.truncatedCount > 0 && options.truncatedPath) {
+				lines.push(
+					`  <truncated count="${options.truncatedCount}" path="${attr(options.truncatedPath)}"/>`,
+				);
+			}
+			for (const item of items) {
+				const name = item.name ? ` name="${attr(item.name)}"` : "";
+				lines.push(`  <group_message seq="${item.seq}" from="${attr(item.from)}"${name}>`);
+				if (item.body) lines.push(...indent(item.body, 4));
+				lines.push("  </group_message>");
+			}
+			lines.push("  <note>");
+			lines.push(
+				`    Reply in this group with agent_ops send using id="${attr(groupId)}". Mention a member with @id to trigger them.`,
+			);
+			lines.push("  </note>");
+			lines.push("</group_messages>");
+			return lines.join("\n");
+		},
+
+		/** 管理信息卡片：完整成员表和每个成员的 role 原文直接注入，不截断。 */
+		groupManagement: (
+			groupId: string,
+			owner: string,
+			you: { id: string; name?: string; role?: string },
+			members: readonly { id: string; name?: string; role?: string }[],
+		): string => {
+			const lines = [`<group_management group="${attr(groupId)}" owner="${attr(owner)}">`];
+			lines.push(...memberElement(2, "you", you));
+			lines.push("  <members>");
+			for (const member of members) lines.push(...memberElement(4, "member", member));
+			lines.push("  </members>");
+			lines.push("</group_management>");
+			return lines.join("\n");
+		},
+
+		/** 群通知：被移除、群解散、全员停止且无人被 @。 */
+		groupNotice: (groupId: string, kind: "removed" | "disbanded" | "idle"): string => {
+			const body = {
+				removed: "You were removed from this group.",
+				disbanded: "The group owner stopped and the group was deleted.",
+				idle: "All group members have stopped. No member is mentioned.",
+			}[kind];
+			return [
+				`<group_notice group="${attr(groupId)}" kind="${kind}">`,
+				`  ${body}`,
+				"</group_notice>",
+			].join("\n");
 		},
 	},
 } as const;

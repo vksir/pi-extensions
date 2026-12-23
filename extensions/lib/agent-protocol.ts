@@ -106,6 +106,58 @@ export function parseAgentEnvelope(text: string): AgentEnvelope | undefined {
 	};
 }
 
+/** 收件箱条目：普通 agent 消息，或扩展内部的群聊控制条目。 */
+export type InboxEntry =
+	| { kind: "envelope"; raw: string; envelope: AgentEnvelope }
+	| { kind: "group_trigger"; group: string; seq: number }
+	| { kind: "group_sync"; group: string }
+	| { kind: "group_notice"; group: string; noticeKind: GroupNoticeKind };
+
+/** 群通知种类：被移除、群解散、全员停止且无人被 @。 */
+export type GroupNoticeKind = "removed" | "disbanded" | "idle";
+
+const GROUP_TRIGGER_PATTERN = /^<group_trigger\s+group="([^"]+)"\s+seq="(\d+)"\s*\/>$/;
+const GROUP_SYNC_PATTERN = /^<group_sync\s+group="([^"]+)"\s*\/>$/;
+const GROUP_NOTICE_PATTERN = /^<group_notice_signal\s+group="([^"]+)"\s+kind="(removed|disbanded|idle)"\s*\/>$/;
+
+/** 内部：通知目标成员有未读的 @ 触发。 */
+export function formatGroupTrigger(group: string, seq: number): string {
+	return `<group_trigger group="${clean(group)}" seq="${seq}"/>`;
+}
+
+/** 内部：通知目标成员管理信息有变化，需重新注入最新成员表。 */
+export function formatGroupSync(group: string): string {
+	return `<group_sync group="${clean(group)}"/>`;
+}
+
+/** 内部：发给成员/群主的群通知信号。 */
+export function formatGroupNoticeSignal(group: string, noticeKind: GroupNoticeKind): string {
+	return `<group_notice_signal group="${clean(group)}" kind="${noticeKind}"/>`;
+}
+
+/** 解析收件箱条目：普通 agent 信封或群聊内部条目；都不是返回 undefined。 */
+export function parseInboxEntry(text: string): InboxEntry | undefined {
+	const trimmed = text.trim();
+	const envelope = parseAgentEnvelope(trimmed);
+	if (envelope) return { kind: "envelope", raw: trimmed, envelope };
+
+	const trigger = GROUP_TRIGGER_PATTERN.exec(trimmed);
+	if (trigger) return { kind: "group_trigger", group: trigger[1]!, seq: Number(trigger[2]) };
+
+	const sync = GROUP_SYNC_PATTERN.exec(trimmed);
+	if (sync) return { kind: "group_sync", group: sync[1]! };
+
+	const notice = GROUP_NOTICE_PATTERN.exec(trimmed);
+	if (notice) {
+		return {
+			kind: "group_notice",
+			group: notice[1]!,
+			noticeKind: notice[2] as GroupNoticeKind,
+		};
+	}
+	return undefined;
+}
+
 /** hc 终端名规则：1–32 位 `[a-z0-9._-]`。 */
 export const AGENT_NAME_PATTERN = /^[a-z0-9._-]{1,32}$/;
 

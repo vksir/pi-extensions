@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,9 +7,19 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import {
 	formatAgentEnvelope,
+	formatGroupSync,
 	parseAgentEnvelope,
+	parseInboxEntry,
 	validateAgentName,
 } from "../extensions/lib/agent-protocol.ts";
+import {
+	groupArchivePath,
+	groupDocName,
+	memberStateDocName,
+	parseGroupMentions,
+	readArchivedMessages,
+	truncateGroupMessages,
+} from "../extensions/lib/agent-groups.ts";
 import { ACTIVITY_CHANNELS } from "../extensions/lib/activity.ts";
 import {
 	buildRows,
@@ -19,6 +29,7 @@ import {
 	formatRows,
 	isDescendant,
 	normalizeDestroyTime,
+	normalizeGroupHistoryMaxBytes,
 	normalizeMaxDepth,
 	parseDestroyTime,
 	parseMaxDepth,
@@ -30,6 +41,10 @@ import {
 	type AgentRow,
 } from "../extensions/pi-herdr-agent.ts";
 import { type TreeLine } from "../extensions/lib/tui/agent-tree.ts";
+import { GROUP_MANAGEMENT } from "../extensions/lib/tui/group-management.ts";
+import { GROUP_MESSAGE } from "../extensions/lib/tui/group-message.ts";
+import { GROUP_NOTICE } from "../extensions/lib/tui/group-notice.ts";
+import { GROUP_COMMAND_ENTRY } from "../extensions/lib/tui/group-command.ts";
 import { HcError, type HcClient, type HcLabelParams, type HcRunParams, type HcRunResult, type HcSendParams, type HcSendResult, type HcSubscribeParams, type HcSubscription, type HcTerminal, type HcWaitParams, type HcWaitResult, type HcWatchMessage } from "../extensions/lib/hc.ts";
 
 // ─── 测试替身 ───
@@ -383,6 +398,9 @@ async function setup(
 		inboxRetryMs?: number;
 		/** 假 pi 的 settings.json 快照（`extensionSetting` 等）。 */
 		settings?: FakePi["settings"];
+		agentDir?: string;
+		exportDir?: string;
+		groupHistoryMaxBytes?: number;
 	} = {},
 ) {
 	const { default: extension } = await import(`../extensions/pi-herdr-agent.ts?run=${moduleSeq++}`);
@@ -402,6 +420,9 @@ async function setup(
 		killGraceMs: options.killGraceMs,
 		replyExitGraceMs: options.replyExitGraceMs,
 		inboxRetryMs: options.inboxRetryMs,
+		agentDir: options.agentDir,
+		exportDir: options.exportDir,
+		groupHistoryMaxBytes: options.groupHistoryMaxBytes,
 	});
 	return { pi, hc };
 }
@@ -492,14 +513,14 @@ test("registers nothing outside an hc terminal", async () => {
 
 test("root registers agent and agent_ops; the cap takes away agent only", async () => {
 	const root = await setup();
-	assert.deepEqual([...root.pi.tools.keys()].sort(), ["agent", "agent_ops"]);
+	assert.deepEqual([...root.pi.tools.keys()].sort(), ["agent", "agent_ops", "group_ops"]);
 
 	// 默认五层：深度 3 的曾孙辈还能再开一层，深度 4 只留 agent_ops。
 	const deep = await setup({ env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "3" } });
-	assert.deepEqual([...deep.pi.tools.keys()].sort(), ["agent", "agent_ops"]);
+	assert.deepEqual([...deep.pi.tools.keys()].sort(), ["agent", "agent_ops", "group_ops"]);
 
 	const deepest = await setup({ env: { PI_AGENT_ID: "abce", PI_AGENT_DEPTH: "4" } });
-	assert.deepEqual([...deepest.pi.tools.keys()], ["agent_ops"]);
+	assert.deepEqual([...deepest.pi.tools.keys()].sort(), ["agent_ops", "group_ops"]);
 });
 
 test("maxDepth caps the tree from settings and from the inherited env", async () => {
@@ -507,20 +528,20 @@ test("maxDepth caps the tree from settings and from the inherited env", async ()
 
 	// 0 表示连直接子 agent 也不允许。
 	const none = await setup({ settings: settings(0) });
-	assert.deepEqual([...none.pi.tools.keys()], ["agent_ops"]);
+	assert.deepEqual([...none.pi.tools.keys()].sort(), ["agent_ops", "group_ops"]);
 
 	const child = await setup({
 		settings: settings(1),
 		env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "1" },
 	});
-	assert.deepEqual([...child.pi.tools.keys()], ["agent_ops"]);
+	assert.deepEqual([...child.pi.tools.keys()].sort(), ["agent_ops", "group_ops"]);
 
 	// env 覆盖本地配置：子树里另写 maxDepth 也涨不过 root 的上限。
 	const inherited = await setup({
 		settings: settings(6),
 		env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "1", PI_AGENT_MAX_DEPTH: "1" },
 	});
-	assert.deepEqual([...inherited.pi.tools.keys()], ["agent_ops"]);
+	assert.deepEqual([...inherited.pi.tools.keys()].sort(), ["agent_ops", "group_ops"]);
 });
 
 test("max depth normalizes settings and env values", async () => {
@@ -2489,4 +2510,672 @@ test("destroy_time normalizes tool input and parses the child env", () => {
 	assert.equal(parseDestroyTime(" 90 "), 90);
 	assert.equal(parseDestroyTime("-5"), 0);
 	assert.equal(parseDestroyTime("abc"), 0);
+});
+
+
+// ─── 群聊 ───
+
+const GROUP_E2E_DIRS: string[] = [];
+
+function tempDir(prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	GROUP_E2E_DIRS.push(dir);
+	return dir;
+}
+
+function cleanupGroupDirs(): void {
+	while (GROUP_E2E_DIRS.length > 0) rmSync(GROUP_E2E_DIRS.pop()!, { recursive: true, force: true });
+}
+
+function groupIdOfResult(result: ToolCallResult): string {
+	const match = /g[0-9a-f]{5}/.exec(toolResultText(result));
+	assert.ok(match, `no group id in ${toolResultText(result)}`);
+	return match[0];
+}
+
+function groupTool(pi: FakePi) {
+	const tool = pi.tools.get("group_ops");
+	assert.ok(tool);
+	return tool!;
+}
+
+async function createGroup(pi: FakePi, args: Record<string, unknown> = {}): Promise<string> {
+	const result = await groupTool(pi).execute(
+		"call",
+		{ action: "create", ...args },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(result), /^Created group g[0-9a-f]{5}\.$/);
+	return groupIdOfResult(result);
+}
+
+async function addMember(pi: FakePi, group: string, id: string, role?: string): Promise<void> {
+	const result = await groupTool(pi).execute(
+		"call",
+		{ action: "add", group, id, ...(role ? { role } : {}) },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(result), new RegExp(`^Added ${id} `));
+}
+
+function groupMessages(pi: FakePi, type: string): { content: string; details: any }[] {
+	return pi.messages
+		.filter((entry) => entry.message.customType === type)
+		.map((entry) => ({ content: String(entry.message.content), details: entry.message.details }));
+}
+
+function groupTerminals(): HcTerminal[] {
+	return [
+		terminal({
+			address: "t4m",
+			name: null,
+			labels: { "pi.agent.root": "5e6f70" },
+			title: "π - root",
+		}),
+		terminal({ address: "t10", name: "kid", parent: "t4m", labels: { "pi.agent": "aaaa" } }),
+		terminal({ address: "t11", name: "helper", parent: "t4m", labels: { "pi.agent": "bbbb" } }),
+	];
+}
+
+test("group id and mention parsing pure helpers", () => {
+	const members = [
+		{ id: "aaaa", name: "kid", role: "role a" },
+		{ id: "bbbb", name: "helper" },
+	];
+	assert.deepEqual(parseGroupMentions("@kid @bbbb", members, "aaaa"), ["bbbb"]);
+	assert.deepEqual(parseGroupMentions("@aaaa @kid @missing", members, "aaaa"), []);
+	assert.deepEqual(parseGroupMentions("@kid hello @KID", members, "bbbb"), ["aaaa"]);
+	assert.equal(normalizeGroupHistoryMaxBytes(undefined), 51200);
+	assert.equal(normalizeGroupHistoryMaxBytes(0), 51200);
+	assert.equal(normalizeGroupHistoryMaxBytes(200), 200);
+	assert.equal(normalizeGroupHistoryMaxBytes(99999999), 1024 * 1024);
+
+	const messages = [
+		{ seq: 1, from: "a", at: 0, body: "x".repeat(200), mentions: [] },
+		{ seq: 2, from: "a", at: 0, body: "y".repeat(200), mentions: [] },
+		{ seq: 3, from: "a", at: 0, body: "z".repeat(200), mentions: [] },
+	];
+	const { kept, evicted } = truncateGroupMessages(messages, 450);
+	assert.ok(kept.length >= 1 && kept.length < messages.length);
+	assert.equal(evicted[0]!.seq, 1);
+	assert.equal(kept.at(-1)!.seq, 3);
+	assert.equal(kept.at(-1)!.body.length, 200);
+});
+
+test("group_ops create is empty, first added member becomes owner, owner action transfers it", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const { pi } = await setup({ hc, agentDir });
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const group = groupTool(pi);
+
+	const empty = await group.execute("call", { action: "list" }, undefined, undefined, context());
+	assert.equal(toolResultText(empty), "No groups.");
+
+	const created = await group.execute(
+		"call",
+		{ action: "create", name: "方案评审" },
+		undefined,
+		undefined,
+		context(),
+	);
+	const gid = groupIdOfResult(created);
+	const emptyGroup = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.equal(emptyGroup.owner, undefined);
+	assert.equal(emptyGroup.createdBy, "5e6f70");
+	assert.deepEqual(emptyGroup.members, []);
+	assert.equal(emptyGroup.name, "方案评审");
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid].owner, undefined);
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid].name, "方案评审");
+	await flush();
+	assert.equal(groupMessages(pi, GROUP_MANAGEMENT).length, 0);
+
+	const shownEmpty = await group.execute("call", { action: "show", group: gid }, undefined, undefined, context());
+	const emptyText = toolResultText(shownEmpty);
+	assert.match(emptyText, new RegExp(`^group ${gid}`));
+	assert.ok(emptyText.includes("owner: none"));
+	assert.ok(!emptyText.includes("方案评审"));
+	const listedEmpty = await group.execute("call", { action: "list" }, undefined, undefined, context());
+	assert.equal(toolResultText(listedEmpty), `${gid} — owner none · 0 members · 0 messages`);
+
+	// 第一个进群的人成为群主。
+	await addMember(pi, gid, "aaaa", "负责实现\n注意并发安全");
+	const afterFirstAdd = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.equal(afterFirstAdd.owner, "aaaa");
+	assert.equal(afterFirstAdd.members[0].role, "负责实现\n注意并发安全");
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid].owner, "aaaa");
+	assert.deepEqual((hc.docs.get(memberStateDocName("aaaa"))?.value as any).groups[gid], {
+		seenSeq: 0,
+		rosterVersion: 0,
+	});
+	assert.equal((hc.docs.get(memberStateDocName("5e6f70"))?.value as any)?.groups?.[gid], undefined);
+	assert.ok(
+		parseInboxMessages(hc.docs.get(inboxDocName("aaaa"))?.value).some((entry) =>
+			entry.text.startsWith("<group_sync"),
+		),
+	);
+	// 建群者不是成员，暂时收不到管理卡片。
+	await flush();
+	assert.equal(groupMessages(pi, GROUP_MANAGEMENT).length, 0);
+
+	// 建群者把自己加入群后，管理信息直接注入（含完整成员表与 role 原文，不含群名）。
+	await addMember(pi, gid, "5e6f70", "负责主持\n第二行");
+	await flush();
+	const firstManagement = groupMessages(pi, GROUP_MANAGEMENT).at(-1);
+	assert.ok(firstManagement);
+	assert.match(firstManagement.content, new RegExp(`<group_management group="${gid}" owner="aaaa">`));
+	assert.ok(firstManagement.content.includes("负责主持"));
+	assert.ok(firstManagement.content.includes("第二行"));
+	assert.ok(firstManagement.content.includes("负责实现"));
+	assert.ok(!firstManagement.content.includes("方案评审"));
+	assert.equal(firstManagement.details.you.id, "5e6f70");
+
+	await addMember(pi, gid, "bbbb", "负责风险审查");
+	await flush();
+	const afterAddMember = groupMessages(pi, GROUP_MANAGEMENT).at(-1)!;
+	assert.ok(afterAddMember.content.includes("负责风险审查"));
+	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).members.length, 3);
+
+	const shown = await group.execute("call", { action: "show", group: gid }, undefined, undefined, context());
+	const showText = toolResultText(shown);
+	assert.match(showText, new RegExp(`^group ${gid}`));
+	assert.ok(!showText.includes("方案评审"));
+	assert.ok(showText.includes("负责风险审查"));
+	const listed = await group.execute("call", { action: "list" }, undefined, undefined, context());
+	assert.equal(toolResultText(listed), `${gid} — owner aaaa · 3 members · 0 messages`);
+
+	const roleCleared = await group.execute(
+		"call",
+		{ action: "role", group: gid, id: "bbbb" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(roleCleared), new RegExp(`^Cleared role for bbbb in group ${gid}\\.$`));
+	await flush();
+	assert.ok(!groupMessages(pi, GROUP_MANAGEMENT).at(-1)!.content.includes("负责风险审查"));
+
+	const ownerSet = await group.execute(
+		"call",
+		{ action: "owner", group: gid, id: "5e6f70" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(ownerSet), new RegExp(`^Set owner of group ${gid} to 5e6f70\\.$`));
+	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).owner, "5e6f70");
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid].owner, "5e6f70");
+	await flush();
+	assert.ok(groupMessages(pi, GROUP_MANAGEMENT).at(-1)!.content.includes(`owner="5e6f70"`));
+
+	const removed = await group.execute(
+		"call",
+		{ action: "remove", group: gid, id: "aaaa" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(removed), new RegExp(`^Removed aaaa from group ${gid}\\.$`));
+	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).members.length, 2);
+	assert.equal((hc.docs.get(memberStateDocName("aaaa"))?.value as any).groups[gid], undefined);
+	await flush();
+	const aaaaInbox = parseInboxMessages(hc.docs.get(inboxDocName("aaaa"))?.value).map((entry) =>
+		parseInboxEntry(entry.text),
+	);
+	assert.ok(aaaaInbox.some((entry) => entry?.kind === "group_notice" && entry.noticeKind === "removed"));
+});
+
+test("roundtable: mentions trigger unread increments and plain messages do not wake anyone", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const root = await setup({ hc, agentDir });
+	const childA = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "aaaa", PI_AGENT_NAME: "kid", PI_AGENT_DEPTH: "1" },
+	});
+	const childB = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "bbbb", PI_AGENT_NAME: "helper", PI_AGENT_DEPTH: "1" },
+	});
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, { name: "圆桌" });
+	await addMember(root.pi, gid, "aaaa", "先发言");
+	await addMember(root.pi, gid, "bbbb", "后发言");
+	await addMember(root.pi, gid, "5e6f70", "主持圆桌");
+	await childA.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await childB.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush(20);
+
+	const sent = await root.pi.tools
+		.get("agent_ops")!
+		.execute(
+			"call",
+			{ action: "send", id: gid, message: "@aaaa 请先说你的方案", type: "ask" },
+			undefined,
+			undefined,
+			context(),
+		);
+	assert.match(toolResultText(sent), new RegExp(`^Sent to group ${gid}\\. Triggered aaaa\\.$`));
+	await flush(20);
+	const aMsgs = groupMessages(childA.pi, GROUP_MESSAGE);
+	assert.equal(aMsgs.length, 1);
+	assert.match(aMsgs[0]!.content, new RegExp(`<group_messages group="${gid}">`));
+	assert.ok(aMsgs[0]!.content.includes('seq="1"'));
+	assert.ok(aMsgs[0]!.content.includes("请先说你的方案"));
+	assert.ok(!aMsgs[0]!.content.includes("圆桌"));
+	assert.deepEqual((hc.docs.get(memberStateDocName("aaaa"))?.value as any).groups[gid], {
+		seenSeq: 1,
+		rosterVersion: (hc.docs.get(groupDocName(gid))?.value as any).rosterVersion,
+	});
+	assert.deepEqual((hc.docs.get(groupDocName(gid))?.value as any).pendingMentions, []);
+
+	// A 发言并 @B。
+	const aSends = await childA.pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "我建议先做 A。@bbbb 你怎么看？" }, undefined, undefined, context());
+	assert.match(toolResultText(aSends), new RegExp(`^Sent to group ${gid}\\. Triggered bbbb\\.$`));
+	await flush(20);
+	const bMsgs = groupMessages(childB.pi, GROUP_MESSAGE);
+	assert.equal(bMsgs.length, 1);
+	assert.ok(bMsgs[0]!.content.includes('seq="1"'));
+	assert.ok(bMsgs[0]!.content.includes('seq="2"'));
+	assert.ok(bMsgs[0]!.content.includes("请先说你的方案"));
+	assert.ok(bMsgs[0]!.content.includes("我建议先做 A"));
+	assert.ok(!bMsgs[0]!.content.includes("圆桌"));
+
+	// 普通发言不触发任何人。
+	const beforeA = groupMessages(childA.pi, GROUP_MESSAGE).length;
+	const beforeB = groupMessages(childB.pi, GROUP_MESSAGE).length;
+	await root.pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "大家补充一下" }, undefined, undefined, context());
+	await flush(20);
+	assert.equal(groupMessages(childA.pi, GROUP_MESSAGE).length, beforeA);
+	assert.equal(groupMessages(childB.pi, GROUP_MESSAGE).length, beforeB);
+
+	// 再次触发 A 只投递未读增量（seq 3 的普通发言 + seq 4 的触发）。
+	await root.pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "@aaaa 继续" }, undefined, undefined, context());
+	await flush(20);
+	const nextA = groupMessages(childA.pi, GROUP_MESSAGE).at(-1)!;
+	assert.ok(nextA.content.includes('seq="3"'));
+	assert.ok(nextA.content.includes("大家补充一下"));
+	assert.ok(nextA.content.includes('seq="4"'));
+	assert.ok(!nextA.content.includes("我建议先做 A"));
+	assert.ok(!nextA.content.includes("请先说你的方案"));
+});
+
+test("group history keeps newest messages, archives complete old ones, and export merges both", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const exportDir = tempDir("pi-herdr-agent-export-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const { pi } = await setup({ hc, agentDir, exportDir, groupHistoryMaxBytes: 700 });
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(pi, { name: "长历史" });
+	await addMember(pi, gid, "5e6f70", "主持人");
+	const bodies = [1, 2, 3, 4].map((index) => `MSG-${index}-` + "x".repeat(180));
+	for (const body of bodies) {
+		await pi.tools
+			.get("agent_ops")!
+			.execute("call", { action: "send", id: gid, message: body }, undefined, undefined, context());
+	}
+	const doc = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.ok(doc.messages.length >= 1 && doc.messages.length < 4);
+	assert.equal(doc.messages.at(-1).seq, 4);
+	assert.equal(doc.messages.at(-1).body, bodies[3]);
+	assert.ok(doc.archive);
+	assert.ok(doc.archive.through >= 1);
+	assert.ok(doc.archive.path === groupArchivePath(agentDir, gid));
+	const archived = readArchivedMessages(doc.archive.path);
+	assert.equal(archived.length, doc.archive.through);
+	assert.equal(archived[0]!.body, bodies[0]);
+	for (const message of archived) {
+		assert.ok(bodies.includes(message.body));
+	}
+	assert.ok(doc.messages.every((message: any) => message.body === bodies[message.seq - 1]));
+
+	// 子成员被触发时看到归档截断提示和保留窗口内的最新消息。
+	const childA = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "aaaa", PI_AGENT_NAME: "kid", PI_AGENT_DEPTH: "1" },
+	});
+	await addMember(pi, gid, "aaaa", "新人");
+	await childA.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush(20);
+	await pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "@aaaa 看一下" }, undefined, undefined, context());
+	await flush(20);
+	const injected = groupMessages(childA.pi, GROUP_MESSAGE).at(-1);
+	assert.ok(injected);
+	assert.match(
+		injected.content,
+		new RegExp(`<truncated count="${doc.archive.through}" path="${doc.archive.path.replace(/\\/g, "\\\\")}"/>`),
+	);
+	assert.ok(!injected.content.includes("MSG-1-"));
+	assert.ok(injected.content.includes("看一下"));
+
+	// /group 命令（人看）含群名、导出文件到 Temp/exportDir，包含全部消息。
+	const handler = pi.commands.get("group")!;
+	const entryText = (): string => {
+		const data = pi.entries.at(-1)?.data as { lines?: { text: string }[] } | undefined;
+		return (data?.lines ?? []).map((line) => line.text).join("\n");
+	};
+	await handler("list", context());
+	assert.ok(entryText().includes("长历史"));
+	await handler(`show ${gid}`, context());
+	assert.ok(entryText().includes("长历史"));
+	await handler(`history ${gid} 2`, context());
+	assert.ok(entryText().includes("MSG-4-"));
+	assert.ok(entryText().includes(doc.archive.path));
+	await handler(`export ${gid}`, context());
+	const exportData = pi.entries.at(-1)?.data as { lines?: { text: string }[] } | undefined;
+	const exportLine = exportData?.lines?.find((line) => line.text.includes(".log"))?.text ?? "";
+	const actualPath = exportLine.slice(exportLine.indexOf(": ") + 2);
+	assert.ok(actualPath.length > 0, JSON.stringify(exportData));
+	assert.ok(statSync(actualPath).isFile());
+	const content = readFileSync(actualPath, "utf8");
+	assert.ok(content.includes("长历史"));
+	for (const body of bodies) assert.ok(content.includes(body));
+	// 模型可见的 show 不含群名。
+	const shown = await groupTool(pi).execute("call", { action: "show", group: gid }, undefined, undefined, context());
+	assert.ok(!toolResultText(shown).includes("长历史"));
+	await childA.pi.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, context());
+});
+
+test("members in a group never auto-destroy; owner shutdown deletes group; member termination leaves", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const root = await setup({ hc, agentDir });
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, {});
+	await addMember(root.pi, gid, "bbbb");
+	await addMember(root.pi, gid, "aaaa");
+	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).owner, "bbbb");
+
+	let scheduled = 0;
+	const childA = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "aaaa", PI_AGENT_DEPTH: "1", PI_AGENT_DESTROY_TIME: "1" },
+		schedule: () => {
+			scheduled += 1;
+			return () => undefined;
+		},
+	});
+	await childA.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush(20);
+	await childA.pi.emit("agent_settled", { type: "agent_settled" }, context());
+	await flush(20);
+	assert.equal(scheduled, 0);
+
+	// 成员正常退出 → 自动退群，群还在。
+	await childA.pi.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, context());
+	await flush(20);
+	const afterLeave = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.equal(afterLeave.members.length, 1);
+	assert.ok(afterLeave.members.some((member: any) => member.id === "bbbb"));
+	assert.equal((hc.docs.get(memberStateDocName("aaaa"))?.value as any)?.groups?.[gid], undefined);
+
+	// /reload 不清理群；建群者不是群主，/new 也不删别人的群。
+	await root.pi.emit("session_shutdown", { type: "session_shutdown", reason: "reload" }, context());
+	assert.ok(hc.docs.get(groupDocName(gid))?.value);
+	await root.pi.emit("session_shutdown", { type: "session_shutdown", reason: "new" }, context());
+	assert.ok(hc.docs.get(groupDocName(gid))?.value);
+
+	// 建群者把自己加入并指定为群主；根切会话导致 id 变化 → 群主删除自己的群。
+	const root2 = await setup({ hc, agentDir });
+	await root2.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await addMember(root2.pi, gid, "5e6f70");
+	await groupTool(root2.pi).execute(
+		"call",
+		{ action: "owner", group: gid, id: "5e6f70" },
+		undefined,
+		undefined,
+		context(),
+	);
+	await root2.pi.emit("session_shutdown", { type: "session_shutdown", reason: "new" }, context());
+	await flush(20);
+	assert.equal(hc.docs.get(groupDocName(gid))?.value, null);
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid], undefined);
+});
+
+test("quiet group notifies owner once when all members stop with no pending mention", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const { pi } = await setup({ hc, agentDir });
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(pi, {});
+	await addMember(pi, gid, "5e6f70");
+	await pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "没人被 @" }, undefined, undefined, context());
+	await flush(10);
+	await pi.emit("agent_settled", { type: "agent_settled" }, context());
+	await flush(20);
+	const notices = groupMessages(pi, GROUP_NOTICE);
+	assert.equal(notices.length, 1);
+	assert.equal(notices[0]!.details.kind, "idle");
+	assert.match(notices[0]!.content, /All group members have stopped\. No member is mentioned\./);
+	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).ownerNotifiedSeq, 1);
+
+	await pi.emit("agent_settled", { type: "agent_settled" }, context());
+	await flush(20);
+	assert.equal(groupMessages(pi, GROUP_NOTICE).length, 1);
+});
+
+test("group_ops enforces creator/owner/member permissions and group send ignores type", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = [
+		...groupTerminals(),
+		terminal({ address: "t12", name: "outsider", parent: "t4m", labels: { "pi.agent": "cccc" } }),
+	];
+	const root = await setup({ hc, agentDir });
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, { name: "perm" });
+	await addMember(root.pi, gid, "aaaa");
+	await addMember(root.pi, gid, "bbbb");
+
+	const childA = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "aaaa", PI_AGENT_DEPTH: "1" },
+	});
+	const childB = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "bbbb", PI_AGENT_DEPTH: "1" },
+	});
+	const childC = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" },
+	});
+	for (const child of [childA, childB, childC]) {
+		await child.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	}
+	await flush(20);
+
+	// aaaa 是第一个进群的，自动成为群主；bbbb 只是普通成员。
+	const denied = await groupTool(childB.pi).execute(
+		"call",
+		{ action: "add", group: gid, id: "cccc" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(denied), new RegExp(`^Error: you are not the owner or creator of group '${gid}'\\.$`));
+
+	const deniedOwner = await groupTool(childB.pi).execute(
+		"call",
+		{ action: "owner", group: gid, id: "bbbb" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(deniedOwner), new RegExp(`^Error: you are not the owner or creator of group '${gid}'\\.$`));
+
+	const removeOwner = await groupTool(root.pi).execute(
+		"call",
+		{ action: "remove", group: gid, id: "aaaa" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(removeOwner), new RegExp(`^Error: the owner cannot be removed from group '${gid}'\\.$`));
+
+	const outsiderShow = await groupTool(childC.pi).execute(
+		"call",
+		{ action: "show", group: gid },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(outsiderShow), new RegExp(`^Error: you are not a member of group '${gid}'\\.$`));
+
+	const outsiderShowRoot = await groupTool(root.pi).execute(
+		"call",
+		{ action: "show", group: gid },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(outsiderShowRoot), new RegExp(`^group ${gid}`));
+
+	// 建群者和群主不是成员时都不能发群消息；只有成员能发。
+	const rootSend = await root.pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "hello" }, undefined, undefined, context());
+	assert.match(toolResultText(rootSend), new RegExp(`^Error: you are not a member of group '${gid}'\\.$`));
+
+	const ownerSend = await childA.pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "hello", type: "ask" }, undefined, undefined, context());
+	assert.match(toolResultText(ownerSend), new RegExp(`^Sent to group ${gid}\\.$`));
+	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).pendingMentions.length, 0);
+
+	const outsiderSend = await childC.pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "hi" }, undefined, undefined, context());
+	assert.match(toolResultText(outsiderSend), new RegExp(`^Error: you are not a member of group '${gid}'\\.$`));
+
+	// 建群者可以指定群主（转给成员 bbbb）。
+	const transfer = await groupTool(root.pi).execute(
+		"call",
+		{ action: "owner", group: gid, id: "bbbb" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(transfer), new RegExp(`^Set owner of group ${gid} to bbbb\\.$`));
+	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).owner, "bbbb");
+});
+
+test("mentioning an offline roster member resumes its pi session; failure removes the member", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const sessionDir = tempDir("pi-herdr-agent-sessions-");
+	const sessionFile = join(sessionDir, "2026-01-01T00-00-00-000Z_pi-aaaa.jsonl");
+	writeFileSync(
+		sessionFile,
+		[
+			{ type: "session", id: "pi-aaaa", cwd: "D:\\repo", timestamp: "2026-01-01T00:00:00.000Z" },
+			{ type: "model_change", provider: "p", modelId: "m" },
+			{ type: "thinking_level_change", thinkingLevel: "high" },
+		]
+			.map((line) => JSON.stringify(line))
+			.join("\n"),
+	);
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const { pi } = await setup({ hc, agentDir, sessionDir });
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(pi, {});
+	await addMember(pi, gid, "aaaa");
+	await addMember(pi, gid, "5e6f70");
+	await addMember(pi, gid, "bbbb");
+
+	// aaaa 终端消失但仍在成员表里：@ 时自动 resume。
+	hc.terminals = hc.terminals.filter((face) => face.address !== "t10");
+	const sent = await pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "@aaaa 回来" }, undefined, undefined, context());
+	assert.match(toolResultText(sent), new RegExp(`^Sent to group ${gid}\\. Triggered aaaa\\.$`));
+	const run = hc.callsOf("run").at(-1)?.params;
+	assert.ok(run);
+	assert.ok((run.argv as string[]).includes("pi-aaaa"));
+	assert.equal(run.env.PI_AGENT_ID, "aaaa");
+	assert.ok((hc.docs.get(groupDocName(gid))?.value as any).members.some((member: any) => member.id === "aaaa"));
+
+	// 没有会话可 resume：按终止退群。
+	hc.run = async () => {
+		throw new HcError("spawn_failed", "cannot start");
+	};
+	hc.terminals = hc.terminals.filter((face) => face.address !== "t11");
+	const sentB = await pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: gid, message: "@bbbb 回来" }, undefined, undefined, context());
+	assert.match(toolResultText(sentB), new RegExp(`^Sent to group ${gid}\\.$`));
+	assert.ok(!(hc.docs.get(groupDocName(gid))?.value as any).members.some((member: any) => member.id === "bbbb"));
+});
+
+test("hard-killing a member or the owner updates the group through terminal watchers", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const root = await setup({ hc, agentDir });
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, {});
+	await addMember(root.pi, gid, "aaaa");
+	await addMember(root.pi, gid, "bbbb");
+	const ownerA = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "aaaa", PI_AGENT_DEPTH: "1" },
+	});
+	const memberB = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "bbbb", PI_AGENT_DEPTH: "1" },
+	});
+	await ownerA.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await memberB.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush(30);
+
+	// 成员 bbbb 终端结束：群主 aaaa 的观察者把它移出群。
+	hc.terminals = hc.terminals.map((t) => (t.address === "t11" ? { ...t, state: "finished" as const } : t));
+	hc.emit("finished", "t11");
+	await flush(30);
+	const afterMemberGone = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.ok(afterMemberGone);
+	assert.ok(!afterMemberGone.members.some((member: any) => member.id === "bbbb"));
+	assert.ok(afterMemberGone.members.some((member: any) => member.id === "aaaa"));
+
+	// 群主终端结束：成员 bbbb 的观察者删除整个群。
+	hc.terminals = hc.terminals.map((t) => (t.address === "t10" ? { ...t, state: "finished" as const } : t));
+	hc.emit("finished", "t10");
+	await flush(50);
+	assert.equal(hc.docs.get(groupDocName(gid))?.value, null);
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid], undefined);
 });
