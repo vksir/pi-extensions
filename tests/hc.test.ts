@@ -392,8 +392,8 @@ test("doc get/set map to the document RPCs", async () => {
 	await core.start();
 	const hc = createHcClient(core.path);
 	try {
-		assert.deepEqual(await hc.docGet!("am.aaaa"), { value: { queued: 1 }, version: 3 });
-		assert.deepEqual(await hc.docSet!("am.aaaa", [{ id: "m1", text: "hi" }], 3), { version: 4 });
+		assert.deepEqual(await hc.docGet("am.aaaa"), { value: { queued: 1 }, version: 3 });
+		assert.deepEqual(await hc.docSet("am.aaaa", [{ id: "m1", text: "hi" }], 3), { version: 4 });
 		assert.deepEqual(
 			core.calls.map((call) => ({ method: call.method, params: call.params })),
 			[

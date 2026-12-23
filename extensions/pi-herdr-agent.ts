@@ -20,11 +20,9 @@
  *
  * 消息（派发规则）：
  * - `agent_ops send` 不检查对方状态：派活与回信都用它，扩展只负责把消息送进对方收件箱。
- *   （旧 core / 旧对端退回终端输入，见下一条。）
- * - 新通道是 hc 的 core 级文档 `am.<id>` 收件箱（`doc.get` / `doc.set` + `docs` 事件）：
+ * - 消息走 hc 的 core 级文档 `am.<id>` 收件箱（`doc.get` / `doc.set` + `docs` 事件）：
  *   发送方带版本号追加，收件方订阅自己的文档、取走并清空；消息不碰终端输入框，
- *   不会和用户的草稿 / `/` 命令混在一起。旧 core 或没有 `pi.agent.inbox` 能力的对方
- *   仍退回 `terminal.send`（输入框里的消息由 `input` hook 兜底）。
+ *   不会和用户的草稿 / `/` 命令混在一起。
  * - 收到消息一律原样放行：空闲就起一轮，忙就由 pi 按 steering / follow-up 模式插进当前轮。
  *   扩展不吞消息、不排队、不合并 —— 谁该读、什么时候读由 pi 与模型决定。
  * - 回信由模型自己决定：扩展只补一条「对方整棵子树都退出了、还没回信」的通知。
@@ -69,7 +67,6 @@ import { Type, type Static } from "typebox";
 import {
 	formatAgentEnvelope,
 	parseAgentEnvelope,
-	stripHcTransport,
 	validateAgentName,
 	type AgentEnvelope,
 	type AgentMessageType,
@@ -145,10 +142,6 @@ const SETTINGS_KEY = "pi-herdr-agent";
 
 /** agent 收件箱文档：`am.<agentId>`（hc doc 名最多 32 位小写 `a-z0-9._-`）。 */
 const INBOX_DOC_PREFIX = "am.";
-
-/** 终端 label：声明本 agent 能收 doc 收件箱；旧版本没有它，发送方退回 terminal.send。 */
-const INBOX_LABEL = "pi.agent.inbox";
-const INBOX_LABEL_VALUE = "doc1";
 
 /** 收件箱文档的乐观锁重试次数：冲突只来自并发发件 / 收件，通常一两次就成功。 */
 const INBOX_CAS_ATTEMPTS = 32;
@@ -788,12 +781,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// ─── 入站消息 ───
 
-	/** 收件箱与终端输入两条路共用：把一条 agent 信封交给 pi（卡片 + 台账）。 */
-	const handleEnvelope = (
-		raw: string,
-		envelope: AgentEnvelope,
-		deliverAs: "steer" | "followUp" = "steer",
-	): void => {
+	/** 把一条 agent 信封交给 pi（卡片 + 台账）。 */
+	const handleEnvelope = (raw: string, envelope: AgentEnvelope): void => {
 		stopDestroyCountdown();
 
 		// reply / notice 都表示对方对这笔 ask 有了交代；send / ask 不算回答。
@@ -804,11 +793,11 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		pi.sendMessage<AgentMessageDetails>(
 			{
 				customType: AGENT_MESSAGE,
-				content: stripHcTransport(raw),
+				content: raw,
 				display: true,
 				details: { from: envelope.from, name: envelope.name, type: envelope.type, body: envelope.body },
 			},
-			{ deliverAs, triggerTurn: true },
+			{ deliverAs: "steer", triggerTurn: true },
 		);
 
 		// ask 要回：消息真的投进上下文之后才记这笔账，吞掉的消息不催回复。
@@ -817,8 +806,6 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// ─── 收件箱（hc doc） ───
 
-	let docsUnsupported = false;
-	let inboxEventsUnsupported = false;
 	let inboxSubscription: HcSubscription | undefined;
 	let inboxSubscribedDoc: string | undefined;
 	let inboxWatching: Promise<boolean> | undefined;
@@ -898,14 +885,11 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		}
 	};
 
-	/**
-	 * 订阅自己的收件箱文档，并在终端 label 上声明收件能力。
-	 * 旧 core / 旧连接不支持 doc 或 docs 事件时返回 false，收发都退回 terminal.send。
-	 */
+	/** 订阅自己的收件箱文档。 */
 	const ensureInbox = async (): Promise<boolean> => {
-		if (extensionClosed || docsUnsupported || inboxEventsUnsupported) return false;
+		if (extensionClosed) return false;
 		const subscribe = hc.subscribe;
-		if (!hc.docGet || !hc.docSet || !subscribe) return false;
+		if (!subscribe) return false;
 		const docName = inboxDocName(myId);
 		if (inboxSubscribedDoc === docName && inboxSubscription) {
 			scheduleInboxDrain();
@@ -930,19 +914,9 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				}
 				inboxSubscription = subscription;
 				inboxSubscribedDoc = docName;
-				// 写不进 label 只影响别人选哪条发送通道，本端仍然能收 doc。
-				try {
-					await hc.label({ terminal: self, labels: { [INBOX_LABEL]: INBOX_LABEL_VALUE } });
-				} catch {
-					// ignore
-				}
 				scheduleInboxDrain();
 				return true;
-			} catch (error) {
-				if (isDocUnsupportedError(error) || (error instanceof HcError && error.kind === "invalid_params")) {
-					inboxEventsUnsupported = true;
-					return false;
-				}
+			} catch {
 				scheduleInboxRetry();
 				return false;
 			}
@@ -957,10 +931,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	/** 取走收件箱里的消息交给 pi，再用乐观锁把文档清空；冲突就重读重试。 */
 	const drainInbox = async (): Promise<void> => {
-		if (extensionClosed || docsUnsupported) return;
-		const docGet = hc.docGet;
-		const docSet = hc.docSet;
-		if (!docGet || !docSet) return;
+		if (extensionClosed) return;
 		if (inboxDraining) {
 			inboxDrainAgain = true;
 			return;
@@ -973,12 +944,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				if (extensionClosed || generation !== inboxGeneration) return;
 				let current;
 				try {
-					current = await docGet(docName);
-				} catch (error) {
-					if (isDocUnsupportedError(error)) {
-						docsUnsupported = true;
-						return;
-					}
+					current = await hc.docGet(docName);
+				} catch {
 					scheduleInboxRetry();
 					return;
 				}
@@ -992,19 +959,15 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					if (inboxDeliveredIds.has(message.id)) continue;
 					inboxDeliveredIds.add(message.id);
 					const envelope = parseAgentEnvelope(message.text);
-					if (envelope) handleEnvelope(message.text, envelope, "steer");
+					if (envelope) handleEnvelope(message.text, envelope);
 					else appendNote(`dropped malformed agent message in ${docName}`);
 				}
 				try {
-					await docSet(docName, null, current.version);
+					await hc.docSet(docName, null, current.version);
 					inboxDeliveredIds.clear();
 					return;
 				} catch (error) {
 					if (error instanceof HcError && error.kind === "conflict") continue;
-					if (isDocUnsupportedError(error)) {
-						docsUnsupported = true;
-						return;
-					}
 					scheduleInboxRetry();
 					return;
 				}
@@ -1019,83 +982,26 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		}
 	};
 
-	/** 往目标收件箱文档追加一条消息；旧 core / 没有 doc 方法时返回 false 让调用方回退。 */
-	const enqueueInbox = async (targetId: string, text: string): Promise<boolean> => {
-		const docGet = hc.docGet;
-		const docSet = hc.docSet;
-		if (docsUnsupported || !docGet || !docSet) return false;
+	/** 往目标收件箱文档追加一条消息；CAS 冲突就重读重试。 */
+	const enqueueInbox = async (targetId: string, text: string): Promise<void> => {
 		const docName = inboxDocName(targetId);
 		for (let attempt = 0; attempt < INBOX_CAS_ATTEMPTS; attempt++) {
-			let current;
-			try {
-				current = await docGet(docName);
-			} catch (error) {
-				if (isDocUnsupportedError(error)) {
-					docsUnsupported = true;
-					return false;
-				}
-				throw error;
-			}
+			const current = await hc.docGet(docName);
 			const next = [...parseInboxMessages(current.value), { id: randomBytes(8).toString("hex"), text }];
 			try {
-				await docSet(docName, next, current.version);
-				return true;
+				await hc.docSet(docName, next, current.version);
+				return;
 			} catch (error) {
 				if (error instanceof HcError && error.kind === "conflict") continue;
-				if (isDocUnsupportedError(error)) {
-					docsUnsupported = true;
-					return false;
-				}
 				throw error;
 			}
 		}
 		throw new HcError("conflict", `could not enqueue a message for ${targetId}`);
 	};
 
-	/** 目前只有声明了收件箱能力（或刚由同代代码拉起的子终端）才走 doc；否则走终端输入。 */
-	const deliverToAgent = async (options: {
-		id: string;
-		address: string;
-		text: string;
-		labels?: Record<string, string>;
-		assumeInbox?: boolean;
-	}): Promise<void> => {
-		const inboxCapable =
-			options.assumeInbox || options.labels?.[INBOX_LABEL] === INBOX_LABEL_VALUE;
-		if (inboxCapable && (await enqueueInbox(options.id, options.text))) return;
-		await hc.send({ terminal: options.address, caller: self, text: options.text });
-	};
-
-	// 有新活就不销毁：不管是 agent 消息还是人直接打字，都发生在 agent_start 之前。
-	pi.on("input", (event, ctx) => {
+	// 有新活就不销毁：人提交输入发生在 agent_start 之前。
+	pi.on("input", () => {
 		stopDestroyCountdown();
-
-		const envelope = parseAgentEnvelope(event.text);
-		if (envelope) {
-			handleEnvelope(
-				event.text,
-				envelope,
-				event.streamingBehavior === "followUp" ? "followUp" : "steer",
-			);
-			return { action: "handled" as const };
-		}
-
-		// 旧通道（terminal.send）会把消息接在草稿后面回车，实际输入是
-		// `草稿< hc from=…><agent_message …>`。消息不在开头，上面的解析会失败。
-		// 切出消息、把草稿放回输入框，别让半截草稿跟着进上下文。
-		if (typeof ctx?.ui?.setEditorText !== "function") return;
-		const split = splitDraftFromEnvelope(event.text);
-		if (!split) return;
-		const splitEnvelope = parseAgentEnvelope(split.envelope);
-		if (!splitEnvelope) return;
-
-		handleEnvelope(split.envelope, splitEnvelope);
-		try {
-			ctx.ui.setEditorText(split.draft);
-		} catch {
-			// 不是交互式 TUI 或旧 pi：草稿已经提交，至少别把消息混进用户输入。
-		}
-		return { action: "handled" as const };
 	});
 
 	// ─── 收工 ───
@@ -1116,24 +1022,18 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		} catch {
 			return;
 		}
-		const terminalById = new Map<string, HcTerminal>();
+		const liveIds = new Set<string>();
 		for (const terminal of terminals) {
 			if (terminal.state !== "live") continue;
 			const id = agentIdOf(terminal);
-			if (id) terminalById.set(id, terminal);
+			if (id) liveIds.add(id);
 		}
 
 		const body = piHerdrAgentPrompt.notices.selfStoppedWithoutReply();
 		for (const [id] of pending) {
-			const target = terminalById.get(id);
-			if (!target || id === myId) continue;
+			if (!liveIds.has(id) || id === myId) continue;
 			try {
-				await deliverToAgent({
-					id,
-					address: target.address,
-					labels: target.labels,
-					text: formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "notice", body }),
-				});
+				await enqueueInbox(id, formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "notice", body }));
 			} catch (error) {
 				appendNote(`could not report ${id}: ${errorMessage(error)}`);
 			}
@@ -1472,12 +1372,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 		const asked = rememberAnswer({ id, name }, run.address);
 		try {
-			await deliverToAgent({
-				id,
-				address: run.address,
-				assumeInbox: true,
-				text: formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "ask", body: prompt }),
-			});
+			await enqueueInbox(id, formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "ask", body: prompt }));
 		} catch (error) {
 			if (asked) dropOutbound(id);
 			await hc.kill(run.address).catch(() => undefined);
@@ -1680,17 +1575,15 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				? rememberAnswer({ id: target.row.id, name: target.row.name }, target.terminal.address)
 				: undefined;
 		try {
-			await deliverToAgent({
-				id: target.row.id,
-				address: target.terminal.address,
-				labels: target.terminal.labels,
-				text: formatAgentEnvelope({
+			await enqueueInbox(
+				target.row.id,
+				formatAgentEnvelope({
 					from: myId,
 					name: displayName(ctx),
 					type,
 					body: params.message,
 				}),
-			});
+			);
 		} catch (error) {
 			// 没发出去就不欠答复；发出去之前对方不可能已经回。
 			if (asked) dropOutbound(target.row.id);
@@ -1859,14 +1752,6 @@ export function parseInboxMessages(value: unknown): InboxMessage[] {
 	);
 }
 
-/** 旧 core 没有 doc 方法 / docs 事件能力：可以退回 terminal.send。 */
-export function isDocUnsupportedError(error: unknown): boolean {
-	return (
-		error instanceof HcError &&
-		(error.kind === "method_not_found" || error.kind === "unsupported" || error.kind === "needs_update")
-	);
-}
-
 /** 默认调度器：`setInterval`，返回取消函数。 */
 function defaultSchedule(tick: () => void, ms: number): () => void {
 	const handle = setInterval(tick, ms);
@@ -1875,27 +1760,6 @@ function defaultSchedule(tick: () => void, ms: number): () => void {
 	return () => clearInterval(handle);
 }
 
-
-/**
- * 草稿与 agent 消息被 hc 一起提交时（`draft + <hc from=…><agent_message …>`），
- * 找出消息的起点。只认能完整解析成信封的后缀，避免把用户正文里的
- * `<agent_message` 字样当成消息。
- */
-export function splitDraftFromEnvelope(text: string): { draft: string; envelope: string } | undefined {
-	// 开头就是运输层 / 信封：没有草稿前缀，交给原来的 parseAgentEnvelope；
-	// 它都没解析成功时不要把 wrapper 当草稿塞回输入框。
-	if (text.startsWith("<hc ") || text.startsWith("<agent_message ")) return undefined;
-
-	const starts = new Set<number>();
-	for (const marker of ["<hc ", "<agent_message "]) {
-		for (let at = text.indexOf(marker, 1); at >= 0; at = text.indexOf(marker, at + 1)) starts.add(at);
-	}
-	for (const at of [...starts].sort((left, right) => left - right)) {
-		const envelope = text.slice(at);
-		if (parseAgentEnvelope(envelope)) return { draft: text.slice(0, at), envelope };
-	}
-	return undefined;
-}
 
 /**
  * 根的显示名：跟 pi 的终端标题走（交互模式启动/`/name` 时由 pi 写入）。

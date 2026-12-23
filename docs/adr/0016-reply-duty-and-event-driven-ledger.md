@@ -1,6 +1,6 @@
 # 回信责任在收件方，等待方只看事件
 
-> **传输通道已更新**：消息投递后来改成 hc 文档收件箱（[ADR-0019](0019-agent-messages-travel-via-hc-doc-inbox.md)）；旧 core / 旧对端仍退回 `terminal.send`。本文关于台账与回信责任的结论不变。
+> **传输通道已更新**：消息投递后来改成 hc 文档收件箱（[ADR-0019](0019-agent-messages-travel-via-hc-doc-inbox.md)）。本文关于台账与回信责任的结论不变。
 
 ## 背景
 

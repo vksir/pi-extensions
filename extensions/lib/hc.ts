@@ -141,10 +141,10 @@ export interface HcClient {
 	label(params: HcLabelParams): Promise<HcTerminal>;
 	keys(params: HcKeysParams): Promise<unknown>;
 	kill(terminal: string): Promise<HcTerminal>;
-	/** 读一个 core 级 JSON 文档；旧 core 上没有这个方法时抛 `method_not_found`。 */
-	docGet?(name: string): Promise<HcDocGetResult>;
+	/** 读一个 core 级 JSON 文档。 */
+	docGet(name: string): Promise<HcDocGetResult>;
 	/** 带版本号覆盖写文档（`null` 删除值但保留版本）；版本不符抛 `conflict`。 */
-	docSet?(name: string, value: unknown, version: number): Promise<HcDocSetResult>;
+	docSet(name: string, value: unknown, version: number): Promise<HcDocSetResult>;
 	/** 订阅事实变化（framed 连接）；旧 core 上会抛 `unsupported`。 */
 	subscribe?(params: HcSubscribeParams, onMessage: (message: HcWatchMessage) => void): Promise<HcSubscription>;
 	/** 关闭底层连接与订阅；之后再用会重新懒建。 */
@@ -208,7 +208,6 @@ export interface HcSubscription {
 }
 
 interface RpcErrorShape {
-	code?: number;
 	message?: string;
 	data?: { kind?: string };
 }
@@ -234,7 +233,7 @@ interface SubscriptionState {
 }
 
 function rpcError(message: RpcMessage): HcError {
-	const kind = message.error?.data?.kind ?? (message.error?.code === -32601 ? "method_not_found" : "error");
+	const kind = message.error?.data?.kind ?? "error";
 	return new HcError(kind, message.error?.message ?? kind);
 }
 

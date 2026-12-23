@@ -1,10 +1,7 @@
 /**
  * agent 之间的消息格式（纯函数，无 I/O，便于测试）。
  *
- * 新通道把信封写进对方在 hc 上的 `am.<id>` 文档收件箱（旧 core / 旧版对端退回 `terminal.send`
- * 打进输入框，此时对端 pi 收到的才是普通用户输入）。文档里的 JSON 文本原样保存，不套运输层；
- * 旧通道里 hc 会给「发给 agent 的消息」套一层 `<hc from="t4m">…</hc>`（`notes = false` 时才不套），
- * 所以解析时仍先剥这层。
+ * 消息写进对方在 hc 上的 `am.<id>` 文档收件箱，JSON 文本原样保存，不套运输层。
  *
  *   <agent_message from="a7k2" name="reviewer" type="ask">
  *     <content>
@@ -18,7 +15,7 @@
  * type：ask（要回）/ send（不用回）/ reply（回信）/ notice（扩展通知）。`<note>` 只在 ask 带。
  * 正文统一缩进 4 格，解析时剥回；首尾由扩展生成，模型只写 content。
  *
- * 发送方地址就是 `from`：寻址一律用 id，发送时用 id 反查终端。
+ * 发送方地址就是 `from`：寻址一律用 id，发送时用 id 计算收件箱文档名。
  */
 
 import { piHerdrAgentPrompt } from "../prompt/pi-herdr-agent.ts";
@@ -52,10 +49,6 @@ const CONTENT_OPEN = "<content>";
 const CONTENT_CLOSE = "</content>";
 /** 正文缩进：格式化时加、解析时剥。 */
 const INDENT = "    ";
-
-/** hc 给消息套的运输层标签；先剥掉才能看到我们自己的首行。 */
-const HC_OPEN_PATTERN = /^<hc\s+[^>\r\n]*>[ \t]*\r?\n?/;
-const HC_CLOSE_PATTERN = /<\/hc>\s*$/;
 
 /** 引号与尖括号会破坏属性；id/name 都来自受控取值，这里只做防御性清理。 */
 function clean(value: string): string {
@@ -95,23 +88,12 @@ export function formatAgentEnvelope(envelope: AgentEnvelopeInput): string {
 	return lines.join("\n");
 }
 
-/** 剥掉 hc CLI 的运输层包装，保留我们自己的消息。 */
-export function stripHcTransport(text: string): string {
-	return text.replace(HC_OPEN_PATTERN, "").replace(HC_CLOSE_PATTERN, "");
-}
-
-/**
- * 解析消息。不是信封（人打字、别的扩展消息）返回 undefined，调用方原样放行。
- * 宁可让模型看到一段怪文本，也不吞消息。
- */
+/** 解析消息；不是信封返回 undefined。 */
 export function parseAgentEnvelope(text: string): AgentEnvelope | undefined {
-	// hc 的运输层包装（from 是发送终端地址；若 notes 被关掉则不存在）。
-	const unwrapped = stripHcTransport(text);
-
-	const header = HEADER_PATTERN.exec(unwrapped);
+	const header = HEADER_PATTERN.exec(text);
 	if (!header) return undefined;
 
-	const rest = unwrapped.slice(header[0].length);
+	const rest = text.slice(header[0].length);
 	const open = rest.indexOf(CONTENT_OPEN);
 	const close = rest.indexOf(CONTENT_CLOSE, open + CONTENT_OPEN.length);
 	if (open < 0 || close < 0) return undefined;

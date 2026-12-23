@@ -8,7 +8,6 @@ import type { Component } from "@earendil-works/pi-tui";
 import {
 	formatAgentEnvelope,
 	parseAgentEnvelope,
-	stripHcTransport,
 	validateAgentName,
 } from "../extensions/lib/agent-protocol.ts";
 import { ACTIVITY_CHANNELS } from "../extensions/lib/activity.ts";
@@ -27,7 +26,6 @@ import {
 	rootIdOf,
 	inboxDocName,
 	parseInboxMessages,
-	splitDraftFromEnvelope,
 	workStateOf,
 	type AgentRow,
 } from "../extensions/pi-herdr-agent.ts";
@@ -220,25 +218,9 @@ class FakeHc implements HcClient {
 	readonly docs = new Map<string, { value: unknown; version: number }>();
 	private seq = 0;
 
-	/** `events: true` 时才有 subscribe：默认让老轮询路径继续跑原有断言；`docs: true` 开收件箱。 */
-	constructor(options: { events?: boolean; docs?: boolean } = {}) {
-		if (options.docs) {
-			this.docGet = async (name) => {
-				this.record("doc.get", { name });
-				const entry = this.docs.get(name);
-				return entry ? { value: entry.value, version: entry.version } : { value: null, version: 0 };
-			};
-			this.docSet = async (name, value, version) => {
-				this.record("doc.set", { name, value, version });
-				const current = this.docs.get(name)?.version ?? 0;
-				if (version !== current) throw new HcError("conflict", "version conflict");
-				const next = current + 1;
-				this.docs.set(name, { value, version: next });
-				this.emitDoc(name, next);
-				return { version: next };
-			};
-		}
-		if (!options.events && !options.docs) return;
+	/** `events: true` 时才有 subscribe：默认让老轮询路径继续跑原有断言。 */
+	constructor(options: { events?: boolean } = {}) {
+		if (!options.events) return;
 		this.subscribe = async (params, onMessage) => {
 			this.record("subscribe", params);
 			const watcher = { params, onMessage, closed: false };
@@ -260,8 +242,22 @@ class FakeHc implements HcClient {
 	}
 
 	subscribe?: HcClient["subscribe"];
-	docGet?: HcClient["docGet"];
-	docSet?: HcClient["docSet"];
+
+	async docGet(name: string) {
+		this.record("doc.get", { name });
+		const entry = this.docs.get(name);
+		return entry ? { value: entry.value, version: entry.version } : { value: null, version: 0 };
+	}
+
+	async docSet(name: string, value: unknown, version: number) {
+		this.record("doc.set", { name, value, version });
+		const current = this.docs.get(name)?.version ?? 0;
+		if (version !== current) throw new HcError("conflict", "version conflict");
+		const next = current + 1;
+		this.docs.set(name, { value, version: next });
+		this.emitDoc(name, next);
+		return { version: next };
+	}
 
 	/** 把文档事件推给匹配的订阅。 */
 	emitDoc(name: string, version: number): void {
@@ -427,6 +423,33 @@ async function flush(ms = 10): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function inboxTexts(hc: FakeHc, id: string): string[] {
+	return parseInboxMessages(hc.docs.get(inboxDocName(id))?.value).map((message) => message.text);
+}
+
+function inboxEnvelopes(hc: FakeHc, id: string) {
+	return inboxTexts(hc, id).map((text) => parseAgentEnvelope(text));
+}
+
+let inboxMessageSeq = 0;
+
+/** 让当前 agent 订阅自己的收件箱文档。 */
+async function subscribeInbox(pi: FakePi): Promise<void> {
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+}
+
+/** 向当前 agent 的收件箱投一条信封并等它被取走；调用前要先 subscribeInbox。 */
+async function deliverInbox(hc: FakeHc, selfId: string, text: string): Promise<void> {
+	const name = inboxDocName(selfId);
+	const current = hc.docs.get(name);
+	const next = [
+		...parseInboxMessages(current?.value),
+		{ id: `m${++inboxMessageSeq}`, text },
+	];
+	await hc.docSet(name, next, current?.version ?? 0);
+	await flush();
+}
+
 /** 走一次 `agent_ops send`，默认发 ask。 */
 async function sendTo(
 	pi: FakePi,
@@ -582,10 +605,10 @@ test("agent launches pi with identity env, labels and the source line", async ()
 	assert.ok(argv.includes("--model") && argv.includes("p/m2"));
 	assert.ok(argv.includes("--thinking") && argv.includes("low"));
 
-	const send = hc.callsOf("send")[0].params;
-	assert.equal(send.terminal, "t10");
-	assert.equal(send.caller, "t4m");
-	const envelope = parseAgentEnvelope(String(send.text));
+	assert.equal(hc.callsOf("send").length, 0);
+	const sent = inboxTexts(hc, id);
+	assert.equal(sent.length, 1);
+	const envelope = parseAgentEnvelope(sent[0]);
 	assert.equal(envelope?.from, "t4m");
 	assert.equal(envelope?.type, "ask");
 	assert.equal(envelope?.name, undefined); // 根没有注入的名字，会话也未命名
@@ -607,9 +630,10 @@ test("ask messages carry the note; send and reply messages do not", async () => 
 	hc.terminals = [terminal({ address: "t10", name: "kid", labels: { "pi.agent": "aaaa" } })];
 	const { pi } = await setup({ hc });
 
-	await pi.tools.get("agent")!.execute("call", { prompt: "x" }, undefined, undefined, context());
+	const started = await pi.tools.get("agent")!.execute("call", { prompt: "x" }, undefined, undefined, context());
+	const id = String(started.details.id);
 
-	const sent = String(hc.callsOf("send")[0].params.text);
+	const sent = inboxTexts(hc, id)[0];
 	assert.equal(
 		sent,
 		[
@@ -628,7 +652,7 @@ test("ask messages carry the note; send and reply messages do not", async () => 
 		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "done", type: "reply" }, undefined, undefined, context());
 	assert.match(toolResultText(reply), /^Sent to aaaa/);
-	const replyText = String(hc.callsOf("send")[1].params.text);
+	const replyText = inboxTexts(hc, "aaaa")[0];
 	assert.ok(!replyText.includes("<note>"));
 	assert.equal(parseAgentEnvelope(replyText)?.type, "reply");
 });
@@ -652,14 +676,14 @@ test("inbox doc names fit hc document names and parse only valid messages", () =
 });
 
 test("send writes to the target's inbox doc instead of typing into its terminal", async () => {
-	const hc = new FakeHc({ events: true, docs: true });
+	const hc = new FakeHc({ events: true });
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
 		terminal({
 			address: "t10",
 			name: "reviewer",
 			parent: "t4m",
-			labels: { "pi.agent": "aaaa", "pi.agent.inbox": "doc1" },
+			labels: { "pi.agent": "aaaa" },
 		}),
 	];
 	const { pi } = await setup({ hc });
@@ -682,45 +706,8 @@ test("send writes to the target's inbox doc instead of typing into its terminal"
 	assert.deepEqual(hc.callsOf("doc.set")[0].params.version, 0);
 });
 
-test("a target without the inbox label stays on the legacy terminal channel", async () => {
-	const hc = new FakeHc({ events: true, docs: true });
-	hc.terminals = [
-		terminal({ address: "t4m", labels: {} }),
-		terminal({ address: "t10", name: "old", parent: "t4m", labels: { "pi.agent": "aaaa" } }),
-	];
-	const { pi } = await setup({ hc });
-	await sendTo(pi, "aaaa", "hi");
-
-	assert.equal(hc.callsOf("send").length, 1);
-	assert.equal(hc.docs.size, 0);
-});
-
-test("an old core without doc methods falls back to terminal.send once and remembers", async () => {
-	const hc = new FakeHc({ events: true, docs: true });
-	hc.terminals = [
-		terminal({ address: "t4m", labels: {} }),
-		terminal({
-			address: "t10",
-			name: "kid",
-			parent: "t4m",
-			labels: { "pi.agent": "aaaa", "pi.agent.inbox": "doc1" },
-		}),
-	];
-	let docGets = 0;
-	hc.docGet = async () => {
-		docGets += 1;
-		throw new HcError("method_not_found", "doc.get");
-	};
-	const { pi } = await setup({ hc });
-
-	await sendTo(pi, "aaaa", "one");
-	await sendTo(pi, "aaaa", "two");
-	assert.equal(hc.callsOf("send").length, 2);
-	assert.equal(docGets, 1, "unsupported doc methods are cached");
-});
-
 test("launch delivers the initial ask through the child's inbox doc", async () => {
-	const hc = new FakeHc({ events: true, docs: true });
+	const hc = new FakeHc({ events: true });
 	const { pi } = await setup({ hc });
 
 	const result = await pi.tools
@@ -739,8 +726,8 @@ test("launch delivers the initial ask through the child's inbox doc", async () =
 	assert.equal(envelope?.body, "do the thing");
 });
 
-test("session_start subscribes to the inbox doc, advertises the label and drains pending messages", async () => {
-	const hc = new FakeHc({ events: true, docs: true });
+test("session_start subscribes to the inbox doc and drains pending messages", async () => {
+	const hc = new FakeHc({ events: true });
 	const oldText = formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "queued" });
 	hc.docs.set("am.cccc", { value: [{ id: "m0", text: oldText }], version: 1 });
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
@@ -749,10 +736,6 @@ test("session_start subscribes to the inbox doc, advertises the label and drains
 	await flush();
 
 	assert.ok(hc.watchers.some((watcher) => watcher.params.docs?.includes("am.cccc")));
-	assert.deepEqual(hc.callsOf("label")[0]?.params, {
-		terminal: "t4m",
-		labels: { "pi.agent.inbox": "doc1" },
-	});
 	assert.equal(pi.messages.length, 1);
 	assert.equal(String(pi.messages[0].message.content), oldText);
 	assert.deepEqual(pi.messages[0].options, { deliverAs: "steer", triggerTurn: true });
@@ -768,13 +751,13 @@ test("session_start subscribes to the inbox doc, advertises the label and drains
 });
 
 test("a live doc event delivers into pi without touching terminal input", async () => {
-	const hc = new FakeHc({ events: true, docs: true });
+	const hc = new FakeHc({ events: true });
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
 	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
 	await flush();
 
 	const text = formatAgentEnvelope({ from: "aaaa", name: "asker", type: "reply", body: "done" });
-	await hc.docSet!("am.cccc", [{ id: "m1", text }], 0);
+	await hc.docSet("am.cccc", [{ id: "m1", text }], 0);
 	await flush();
 
 	assert.equal(pi.messages.length, 1);
@@ -784,13 +767,13 @@ test("a live doc event delivers into pi without touching terminal input", async 
 });
 
 test("an inbox drain that loses the CAS race retries and delivers each message once", async () => {
-	const hc = new FakeHc({ events: true, docs: true });
+	const hc = new FakeHc({ events: true });
 	const textA = formatAgentEnvelope({ from: "aaaa", type: "ask", body: "A" });
 	const textB = formatAgentEnvelope({ from: "aaaa", type: "ask", body: "B" });
 	hc.docs.set("am.cccc", { value: [{ id: "m1", text: textA }], version: 1 });
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
 
-	const originalSet = hc.docSet!.bind(hc);
+	const originalSet = hc.docSet.bind(hc);
 	let raced = false;
 	hc.docSet = async (name, value, version) => {
 		if (!raced && name === "am.cccc" && value === null && version === 1) {
@@ -819,7 +802,7 @@ test("an inbox drain that loses the CAS race retries and delivers each message o
 });
 
 test("a lost inbox subscription reconnects and drains messages queued while offline", async () => {
-	const hc = new FakeHc({ events: true, docs: true });
+	const hc = new FakeHc({ events: true });
 	const { pi } = await setup({
 		hc,
 		env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" },
@@ -834,7 +817,7 @@ test("a lost inbox subscription reconnects and drains messages queued while offl
 	first.onMessage({ kind: "lost", reason: "dropped" });
 
 	const text = formatAgentEnvelope({ from: "aaaa", type: "send", body: "while offline" });
-	await hc.docSet!("am.cccc", [{ id: "m1", text }], 0);
+	await hc.docSet("am.cccc", [{ id: "m1", text }], 0);
 	await flush(40);
 
 	const second = hc.watchers.filter((watcher) => watcher.params.docs?.includes("am.cccc")).at(-1);
@@ -847,7 +830,7 @@ test("a lost inbox subscription reconnects and drains messages queued while offl
 });
 
 test("a new root session resubscribes to the new inbox doc", async () => {
-	const hc = new FakeHc({ events: true, docs: true });
+	const hc = new FakeHc({ events: true });
 	hc.terminals = [terminal({ address: "t4m", labels: {}, title: "π - repo", cwd: "D:\\repo" })];
 	const { pi } = await setup({ hc });
 	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
@@ -1195,15 +1178,14 @@ test("send never checks the target's status", async () => {
 
 	const busy = await pi.tools.get("agent_ops")!.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
 	assert.match(toolResultText(busy), /^Sent to aaaa \(reviewer\)\.$/);
-	assert.equal(hc.callsOf("send").length, 1);
+	assert.equal(hc.callsOf("send").length, 0);
 
-	const send = hc.callsOf("send")[0].params;
-	assert.equal(send.terminal, "t10");
-	assert.equal(send.if, undefined); // 不再带状态前置条件
-	const envelope = parseAgentEnvelope(String(send.text));
+	const sent = inboxTexts(hc, "aaaa");
+	assert.equal(sent.length, 1);
+	const envelope = parseAgentEnvelope(sent[0]);
 	assert.equal(envelope?.body, "hi");
 	assert.equal(envelope?.type, "ask"); // 没给 type：按 ask
-	assert.match(String(send.text), /<note>/);
+	assert.match(sent[0], /<note>/);
 });
 
 test("kill only reaches descendants, and asks first before killing", async () => {
@@ -1281,16 +1263,17 @@ test("list hides anything outside self, parent, children and siblings", async ()
 });
 
 test("every inbound agent message is passed through, busy or idle", async () => {
-	const hc = new FakeHc();
+	const hc = new FakeHc({ events: true });
 	hc.terminals = [
 		terminal({ address: "t7", labels: { "pi.agent": "aaaa" } }),
 		terminal({ address: "t8", labels: { "pi.agent": "bbbb" } }),
 	];
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+	await subscribeInbox(pi);
 
-	// 空闲：原文被吞掉，转成自定义消息（triggerTurn 起一轮）。
+	// 空闲：信封转成自定义消息（triggerTurn 起一轮）。
 	const first = formatAgentEnvelope({ from: "aaaa", type: "send", body: "note A" });
-	assert.deepEqual(await pi.emit("input", { type: "input", text: first }), { action: "handled" });
+	await deliverInbox(hc, "cccc", first);
 	assert.equal(pi.messages.length, 1);
 	assert.equal(pi.messages[0].message.content, first);
 	assert.deepEqual(pi.messages[0].options, { deliverAs: "steer", triggerTurn: true });
@@ -1298,10 +1281,7 @@ test("every inbound agent message is passed through, busy or idle", async () => 
 
 	// 忙时同样转成自定义消息：插不插队交给 pi。
 	const more = formatAgentEnvelope({ from: "bbbb", type: "reply", body: "task B" });
-	assert.deepEqual(
-		await pi.emit("input", { type: "input", text: more, streamingBehavior: "steer" }),
-		{ action: "handled" },
-	);
+	await deliverInbox(hc, "cccc", more);
 	assert.equal(pi.messages.length, 2);
 	assert.equal(pi.messages[1].message.content, more);
 
@@ -1311,60 +1291,38 @@ test("every inbound agent message is passed through, busy or idle", async () => 
 	assert.deepEqual(pi.userMessages, []);
 });
 
-test("a draft submitted together with an agent reply is restored, not sent", async () => {
-	const hc = new FakeHc();
-	const { pi } = await setup({ hc });
-	const editor: string[] = [];
-	const ctx = context({
-		ui: { notify: () => undefined, setEditorText: (text) => editor.push(text) },
-	});
-
-	const draft = "my unfinished draft";
-	const reply = formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" });
-	// hc 的 terminal.send 等满草稿时间后，把消息套在 <hc from> 里接到草稿后面。
-	const wire = `<hc from="t10">${reply}</hc>`;
-	const result = await pi.emit("input", { type: "input", text: `${draft}${wire}` }, ctx);
-
-	assert.deepEqual(result, { action: "handled" });
-	assert.deepEqual(editor, [draft], "the draft goes back into the editor");
-	assert.equal(pi.messages.length, 1);
-	const shown = String(pi.messages[0].message.content);
-	assert.equal(parseAgentEnvelope(shown)?.type, "reply");
-	assert.equal(parseAgentEnvelope(shown)?.body, "done");
-	assert.ok(!shown.includes(draft), "the draft is not sent as part of the agent message");
-	assert.ok(!shown.includes("<hc from"), "the transport wrapper is stripped");
-});
-
 test("a message arriving while the previous round is settling is still passed through", async () => {
-	const hc = new FakeHc();
+	const hc = new FakeHc({ events: true });
 	hc.terminals = [
 		terminal({ address: "t7", labels: { "pi.agent": "aaaa" } }),
 		terminal({ address: "t8", labels: { "pi.agent": "bbbb" } }),
 	];
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+	await subscribeInbox(pi);
 
-	await pi.emit("input", { type: "input", text: formatAgentEnvelope({ from: "aaaa", type: "send", body: "note A" }) });
+	await deliverInbox(hc, "cccc", formatAgentEnvelope({ from: "aaaa", type: "send", body: "note A" }));
 	await pi.emit("agent_start");
 
 	const settled = pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
 	const arrivingText = formatAgentEnvelope({ from: "bbbb", type: "send", body: "note B" });
-	const arriving = await pi.emit("input", { type: "input", text: arrivingText });
-	assert.deepEqual(arriving, { action: "handled" });
-
-	await settled;
+	const arriving = deliverInbox(hc, "cccc", arrivingText);
+	await Promise.all([settled, arriving]);
+	assert.equal(pi.messages.length, 2);
+	assert.equal(pi.messages[1].message.content, arrivingText);
 	assert.equal(hc.callsOf("send").length, 0);
 	assert.deepEqual(pi.userMessages, []);
 });
 
 test("a send without a debt never messages anyone on settle", async () => {
-	const hc = new FakeHc();
+	const hc = new FakeHc({ events: true });
 	hc.terminals = [terminal({ address: "t7", labels: { "pi.agent": "aaaa" } })];
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "abcd", PI_AGENT_DEPTH: "1" } });
+	await subscribeInbox(pi);
 
-	await pi.emit("input", { type: "input", text: formatAgentEnvelope({ from: "aaaa", type: "send", body: "q" }) });
+	await deliverInbox(hc, "abcd", formatAgentEnvelope({ from: "aaaa", type: "send", body: "q" }));
 	await pi.emit("agent_start");
 	await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
-	await pi.emit("input", { type: "input", text: formatAgentEnvelope({ from: "aaaa", type: "send", body: "q2" }) });
+	await deliverInbox(hc, "abcd", formatAgentEnvelope({ from: "aaaa", type: "send", body: "q2" }));
 	await pi.emit("agent_start");
 	await pi.emit("agent_settled", { type: "agent_settled", aborted: true }, context());
 	assert.equal(hc.callsOf("send").length, 0);
@@ -1374,12 +1332,11 @@ test("a send without a debt never messages anyone on settle", async () => {
 		.execute("call", { action: "send", id: "aaaa", message: "the answer" }, undefined, undefined, context());
 	assert.match(toolResultText(result), /^Sent to aaaa/);
 
-	assert.equal(hc.callsOf("send").length, 1);
-	const send = hc.callsOf("send")[0].params;
-	assert.equal(send.terminal, "t7");
-	const envelope = parseAgentEnvelope(String(send.text));
-	assert.equal(envelope?.from, "abcd");
-	assert.equal(envelope?.body, "the answer");
+	assert.equal(hc.callsOf("send").length, 0);
+	const envelopes = inboxEnvelopes(hc, "aaaa");
+	assert.equal(envelopes.length, 1);
+	assert.equal(envelopes[0]?.from, "abcd");
+	assert.equal(envelopes[0]?.body, "the answer");
 });
 
 test("an ask is reported when the target exits without replying", async () => {
@@ -1421,13 +1378,11 @@ test("a reply cancels the exit notice", async () => {
 	const hc = new FakeHc({ events: true });
 	hc.terminals = withChild();
 	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await subscribeInbox(pi);
 	await sendTo(pi, "aaaa");
 	await new Promise((resolve) => setImmediate(resolve));
 
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }),
-	});
+	await deliverInbox(hc, "5e6f70", formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }));
 
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
@@ -1443,13 +1398,15 @@ test("a notice from the target clears the pending ask", async () => {
 	const hc = new FakeHc({ events: true });
 	hc.terminals = withChild();
 	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await subscribeInbox(pi);
 	await sendTo(pi, "aaaa");
 	await new Promise((resolve) => setImmediate(resolve));
 
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "notice", body: "I stopped without replying." }),
-	});
+	await deliverInbox(
+		hc,
+		"5e6f70",
+		formatAgentEnvelope({ from: "aaaa", name: "kid", type: "notice", body: "I stopped without replying." }),
+	);
 
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
@@ -1465,14 +1422,12 @@ test("an ask from the target does not clear my pending ask", async () => {
 	const hc = new FakeHc({ events: true });
 	hc.terminals = withChild();
 	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await subscribeInbox(pi);
 	await sendTo(pi, "aaaa");
 	await new Promise((resolve) => setImmediate(resolve));
 
 	// 对方发来的是新活，不是对我那条 ask 的回答：账不销。
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "ask", body: "another job" }),
-	});
+	await deliverInbox(hc, "5e6f70", formatAgentEnvelope({ from: "aaaa", name: "kid", type: "ask", body: "another job" }));
 
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
@@ -1488,16 +1443,14 @@ test("one reply clears every ask sent to the target", async () => {
 	const hc = new FakeHc({ events: true });
 	hc.terminals = withChild();
 	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await subscribeInbox(pi);
 
 	await sendTo(pi, "aaaa");
 	await sendTo(pi, "aaaa");
 	await new Promise((resolve) => setImmediate(resolve));
 
 	// 对方常把几条 ask 合成一条结论回：一条 reply 就把账销干净。
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }),
-	});
+	await deliverInbox(hc, "5e6f70", formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }));
 
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
@@ -1657,17 +1610,15 @@ test("killing an awaited target on purpose is not reported", async () => {
 });
 
 test("an inbound ask forces one reply turn, then gives up with a notice", async () => {
-	const hc = new FakeHc();
+	const hc = new FakeHc({ events: true });
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
 		terminal({ address: "t7", name: "asker", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
 	];
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+	await subscribeInbox(pi);
 
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "do it" }),
-	});
+	await deliverInbox(hc, "cccc", formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "do it" }));
 
 	const boundary = (await pi.emit("agent_before_settle", settleBoundary(), context())) as {
 		entries: { type: string; content: string; display?: boolean }[];
@@ -1684,27 +1635,24 @@ test("an inbound ask forces one reply turn, then gives up with a notice", async 
 
 	const shown = pi.messages.length;
 	await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
-	const sends = hc.callsOf("send");
-	assert.equal(sends.length, 1);
-	const envelope = parseAgentEnvelope(String(sends[0].params.text));
-	assert.equal(envelope?.type, "notice");
-	assert.equal(envelope?.from, "cccc");
-	assert.equal(envelope?.body, "I stopped without replying.");
+	const envelopes = inboxEnvelopes(hc, "aaaa");
+	assert.equal(envelopes.length, 1);
+	assert.equal(envelopes[0]?.type, "notice");
+	assert.equal(envelopes[0]?.from, "cccc");
+	assert.equal(envelopes[0]?.body, "I stopped without replying.");
 	assert.equal(pi.messages.length, shown, "give-up notice does not enter the local context");
 });
 
 test("replying clears the inbound ask before settling", async () => {
-	const hc = new FakeHc();
+	const hc = new FakeHc({ events: true });
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
 		terminal({ address: "t7", name: "asker", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
 	];
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+	await subscribeInbox(pi);
 
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "do it" }),
-	});
+	await deliverInbox(hc, "cccc", formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "do it" }));
 	await pi.tools
 		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "done", type: "reply" }, undefined, undefined, context());
@@ -1712,46 +1660,42 @@ test("replying clears the inbound ask before settling", async () => {
 	assert.equal(await pi.emit("agent_before_settle", settleBoundary(), context()), undefined);
 	await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
 
-	const sends = hc.callsOf("send");
-	assert.equal(sends.length, 1, "only the reply, no give-up notice");
-	assert.equal(parseAgentEnvelope(String(sends[0].params.text))?.type, "reply");
+	const envelopes = inboxEnvelopes(hc, "aaaa");
+	assert.equal(envelopes.length, 1, "only the reply, no give-up notice");
+	assert.equal(envelopes[0]?.type, "reply");
 });
 
 test("an inbound send creates no debt", async () => {
-	const hc = new FakeHc();
+	const hc = new FakeHc({ events: true });
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
 		terminal({ address: "t7", name: "asker", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
 	];
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+	await subscribeInbox(pi);
 
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "asker", type: "send", body: "just so you know" }),
-	});
+	await deliverInbox(hc, "cccc", formatAgentEnvelope({ from: "aaaa", name: "asker", type: "send", body: "just so you know" }));
 	assert.equal(await pi.emit("agent_before_settle", settleBoundary(), context()), undefined);
 	await pi.emit("agent_settled", { type: "agent_settled", aborted: false }, context());
-	assert.equal(hc.callsOf("send").length, 0);
+	assert.equal(inboxEnvelopes(hc, "aaaa").length, 0);
 });
 
 test("an aborted settle still gives up with a notice", async () => {
-	const hc = new FakeHc();
+	const hc = new FakeHc({ events: true });
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
 		terminal({ address: "t7", name: "asker", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
 	];
 	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+	await subscribeInbox(pi);
 
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "do it" }),
-	});
+	await deliverInbox(hc, "cccc", formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "do it" }));
 
 	// aborted 的 run 不会跑 agent_before_settle，直接 settle。
 	await pi.emit("agent_settled", { type: "agent_settled", aborted: true }, context());
-	const sends = hc.callsOf("send");
-	assert.equal(sends.length, 1);
-	assert.equal(parseAgentEnvelope(String(sends[0].params.text))?.type, "notice");
+	const envelopes = inboxEnvelopes(hc, "aaaa");
+	assert.equal(envelopes.length, 1);
+	assert.equal(envelopes[0]?.type, "notice");
 });
 
 
@@ -1876,16 +1820,14 @@ test("with events, a reply closes the pending watch and cancels the death notice
 		terminal({ address: "t10", name: "kid", labels: { "pi.agent": "aaaa" }, parent: "t4m" }),
 	];
 	const { pi } = await setup({ hc, replyExitGraceMs: 0 });
+	await subscribeInbox(pi);
 
 	await pi.tools
 		.get("agent_ops")!
 		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
 	await new Promise((resolve) => setImmediate(resolve));
 
-	await pi.emit("input", {
-		type: "input",
-		text: formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }),
-	});
+	await deliverInbox(hc, "5e6f70", formatAgentEnvelope({ from: "aaaa", name: "kid", type: "reply", body: "done" }));
 
 	hc.terminals = [
 		terminal({ address: "t4m", labels: {} }),
@@ -2301,20 +2243,6 @@ test("rows include a stable sort and table header", () => {
 	assert.match(formatRows([]), /No agents are running/);
 });
 
-test("hc transport wrapper is unwrapped before the envelope", () => {
-	const wrapped = `<hc from="t4m">${formatAgentEnvelope({
-		from: "a7k2",
-		body: "hi",
-	})}</hc>`;
-	assert.deepEqual(parseAgentEnvelope(wrapped), {
-		from: "a7k2",
-		name: undefined,
-		type: "ask",
-		body: "hi",
-	});
-	assert.equal(stripHcTransport(wrapped), formatAgentEnvelope({ from: "a7k2", body: "hi" }));
-});
-
 function treeText(line: TreeLine): string {
 	const right = line.right.map((segment) => segment.text).join("");
 	return line.left.map((segment) => segment.text).join("") + (right ? `  ${right}` : "");
@@ -2530,20 +2458,6 @@ test("/agent list shows the current tree, /agent list-all shows every tree", asy
 	const all = (pi.entries.at(-1)?.data.lines as TreeLine[]).map(treeText);
 	assert.ok(all.some((line) => line.startsWith("全部 agent 树")));
 	assert.ok(all.some((line) => line.includes("stranger (cccc)")));
-});
-
-test("splitDraftFromEnvelope finds the real envelope after a draft", () => {
-	const reply = formatAgentEnvelope({ from: "aaaa", type: "reply", body: "done" });
-	const wire = `<hc from="t10">${reply}</hc>`;
-
-	// 草稿里也带 <agent_message 字样时，跳过它，找能完整解析的那一段。
-	assert.deepEqual(splitDraftFromEnvelope(`draft <agent_message broken ${wire}`), {
-		draft: "draft <agent_message broken ",
-		envelope: wire,
-	});
-	// 正常消息从 0 开始：交给原来的 parseAgentEnvelope，不走拆分。
-	assert.equal(splitDraftFromEnvelope(wire), undefined);
-	assert.equal(splitDraftFromEnvelope("just a human message"), undefined);
 });
 
 test("subagent OSC done is not rewritten anymore", async () => {
