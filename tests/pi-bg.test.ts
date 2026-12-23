@@ -264,7 +264,7 @@ import {
 import { backgroundResultRenderer } from "../extensions/lib/tui/bg-tools.ts";
 import { VisualTailPreview, stripTruncationFooter, truncationWarning } from "../extensions/lib/tui/visual-tail.ts";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { visibleWidth, type Component } from "@earendil-works/pi-tui";
 
 interface FakeEvents {
 	emit(channel: string, data: unknown): void;
@@ -1595,4 +1595,88 @@ test("session shutdown 后，迟到的 bg 完成不再向活动总线发布", as
 	assert.equal(emissions, 0);
 	assert.equal(sent.length, 0);
 	assert.ok(id);
+});
+
+// ─── 鼠标点击展开：与工具块同语义 ───
+
+/** 向卡片分发鼠标事件；默认左键 click。 */
+function clickCard(card: Component, type: "press" | "click" = "click", button: "left" | "right" = "left") {
+	return card.handleMouse!({
+		type,
+		button,
+		x: 0,
+		y: 0,
+		screenX: 0,
+		screenY: 0,
+		width: 80,
+		height: 10,
+		shift: false,
+		alt: false,
+		ctrl: false,
+	});
+}
+
+test("完成消息卡片支持左键点击展开，ctrl+o 覆盖全部", async () => {
+	const fake = setup();
+	const ctx = { executeTool: async () => truncatedBashOutcome() };
+	await fake.tools.get("bash_bg").execute("call-1", { command: "seq 1 120" }, undefined, undefined, ctx);
+	await until(() => fake.sent.length === 1);
+
+	const renderer = fake.messageRenderers.get("pi-bg");
+	assert.ok(renderer);
+	const message = fake.sent[0]!.message;
+	const render = (expanded: boolean) => {
+		const card = renderer(message, { expanded, outputPad: 1, keyHint: keyHintStub }, plainTheme);
+		assert.ok(card);
+		return card as Component;
+	};
+	const showsFirstLine = (card: Component) => /^\s*1$/m.test(renderText(card));
+
+	const card = render(false);
+	assert.ok(!showsFirstLine(card));
+	clickCard(card, "press");
+	assert.ok(!showsFirstLine(card));
+	clickCard(card, "click", "right");
+	assert.ok(!showsFirstLine(card));
+	clickCard(card);
+	assert.ok(showsFirstLine(card));
+	clickCard(card);
+	assert.ok(!showsFirstLine(card));
+
+	// 点击只翻本张；没有 ctrl+o 时重建组件不丢状态，ctrl+o 变化时覆盖全部。
+	clickCard(render(false));
+	assert.ok(showsFirstLine(render(false)));
+	assert.ok(showsFirstLine(render(true)));
+	assert.ok(!showsFirstLine(render(false)));
+});
+
+test("/bg show 卡片支持左键点击展开，ctrl+o 覆盖全部", async () => {
+	const fake = setup();
+	const ctx = { executeTool: async () => truncatedBashOutcome() };
+	const started = await fake.tools.get("bash_bg").execute("call-1", { command: "seq 1 120" }, undefined, undefined, ctx);
+	const id = started.details.jobs[0].id;
+	await until(() => fake.sent.length === 1);
+
+	await fake.commands.get("bg").handler(`show ${id}`, { mode: "tui" });
+	const entry = fake.entries.find((item) => item.type === BG_INFO_ENTRY && item.data?.detail);
+	assert.ok(entry, "应写入一条带 detail 的 entry");
+	const renderer = fake.entryRenderers.get(BG_INFO_ENTRY);
+	const render = (expanded: boolean) => {
+		const card = renderer(entry, { expanded, keyHint: keyHintStub }, plainTheme);
+		assert.ok(card);
+		return card as Component;
+	};
+	const showsFirstLine = (card: Component) => /^\s*1$/m.test(renderText(card));
+
+	const card = render(false);
+	assert.ok(!showsFirstLine(card));
+	clickCard(card);
+	assert.ok(showsFirstLine(card));
+	clickCard(card);
+	assert.ok(!showsFirstLine(card));
+
+	clickCard(render(false));
+	assert.ok(showsFirstLine(render(false)));
+	assert.ok(showsFirstLine(render(true)));
+	assert.ok(!showsFirstLine(render(false)));
 });

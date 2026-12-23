@@ -14,9 +14,11 @@
  *   120
  *   [Full output: C:\Users\…\pi-bash-….log]
  *
- * 展开（ctrl+o）后显示完整正文。折叠规则与内置 bash 工具的结果卡片一致：
- * 只留最后 5 个视觉行（按终端宽度折行后的行），折叠提示写明被藏起来的行数。
- * 正文末尾的截断脚注由 `stripTruncationFooter` 摘掉，全文路径改用 warning 色单独一行。
+ * 展开：左键点卡片或 ctrl+o 都行，和工具块一致（点击只翻本张卡片，ctrl+o 是全局开关；
+ * 走 `click-expand.ts`，鼠标事件只在全屏模式有）。展开后显示完整正文。
+ * 折叠规则与内置 bash 工具的结果卡片一致：只留最后 5 个视觉行（按终端宽度折行后的行），
+ * 折叠提示写明被藏起来的行数。正文末尾的截断脚注由 `stripTruncationFooter` 摘掉，
+ * 全文路径改用 warning 色单独一行。
  *
  * 颜色：`bg_job` 用 `toolTitle` 加粗；id / 种类 / 标签用 muted 或 dim；状态按结果上色
  * （done → success，failed → error，其余 → warning）；正文 muted；截断警告 warning。
@@ -27,6 +29,7 @@ import { Box, Text } from "@earendil-works/pi-tui";
 import type { BgJob, BgTruncation } from "../bg/jobs.ts";
 import { originLabel } from "../bg/jobs.ts";
 import { splitDelivery } from "../bg/format.ts";
+import { clickableCard } from "./click-expand.ts";
 import { VisualTailPreview, stripTruncationFooter, truncationWarning } from "./visual-tail.ts";
 
 /** 完成消息的 customType；会话文件里的 customType 也是它。 */
@@ -65,15 +68,30 @@ export const bgMessageRenderer: MessageRenderer<BgMessageDetails> = (message, op
 			theme.fg(tone, ` — ${details.text}`)
 		: theme.fg(tone, head);
 
+	const hint = options.keyHint("app.tools.expand", "to expand");
+	const warning = truncationWarning(details?.fullOutputPath, details?.truncation);
+	return clickableCard(message, options.expanded, (expanded) =>
+		buildCard(theme, headline, shownBody, expanded, hint, warning),
+	);
+};
+
+/** 卡片本体：折叠只留最后 5 个视觉行；点击与 ctrl+o 都只换这个函数的 `expanded`。 */
+function buildCard(
+	theme: Theme,
+	headline: string,
+	body: string,
+	expanded: boolean,
+	hint: string,
+	warning: string | undefined,
+): Box {
 	const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
 	box.addChild(new Text(headline, 0, 0));
-	if (shownBody) {
+	if (body) {
 		box.addChild(new Text("", 0, 0));
-		const styled = paintLines(theme, shownBody);
-		if (options.expanded) {
+		const styled = paintLines(theme, body);
+		if (expanded) {
 			box.addChild(new Text(styled, 0, 0));
 		} else {
-			const hint = options.keyHint("app.tools.expand", "to expand");
 			box.addChild(
 				new VisualTailPreview({
 					text: styled,
@@ -84,10 +102,9 @@ export const bgMessageRenderer: MessageRenderer<BgMessageDetails> = (message, op
 			);
 		}
 	}
-	const warning = truncationWarning(details?.fullOutputPath, details?.truncation);
 	if (warning) box.addChild(new Text(theme.fg("warning", warning), 0, 0));
 	return box;
-};
+}
 
 /** 逐行染色：pi 每行结束会重置样式，多行字符串不能只包一次。 */
 function paintLines(theme: Theme, text: string): string {

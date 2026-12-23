@@ -15,6 +15,7 @@
 | `lib/tui/bg-message.ts` | pi-bg 的完成消息卡片（`pi.sendMessage` + `registerMessageRenderer`） |
 | `lib/tui/bg-tools.ts` | `bash_bg` / `codemode_bg` / `bg_ops` 的调用行与结果行（`renderCall` / `renderResult`） |
 | `lib/tui/visual-tail.ts` | 尾部预览组件：与内置 bash 工具结果同款的折叠（最后 5 个视觉行 + 展开提示） |
+| `lib/tui/click-expand.ts` | 可折叠的消息 / entry 卡片共用的左键展开包装（`MouseRegion` + 逐张状态） |
 | `lib/tui/agent-ops.ts` | `agent_ops` 的工具调用行（`renderCall`） |
 | `lib/tui/progress.ts` | `progress` 的工具行：调用行与结果行（`renderCall` / `renderResult`） |
 | `lib/tui/progress-widget.ts` | `progress` 的进展行（`ctx.ui.setWidget`，编辑器上方） |
@@ -54,33 +55,40 @@
 ## 鼠标点击展开
 
 pi 只给**工具块**包点击处理（`tool-execution.js` 的 `createResultRegion()` → `MouseRegion`），
-自定义消息卡片（`custom-message.js` 的 `CustomMessageComponent`）没有 —— 所以 `agent_ops send` 能点开，
-`agent_message` 默认点不开。为了两边一致，`lib/tui/agent-message.ts` 自己补了一层 `MouseRegion`：
+自定义消息卡片（`custom-message.js` 的 `CustomMessageComponent`）与 entry 卡片
+（`custom-entry.js` 的 `CustomEntryComponent`）都没有 —— 所以 `agent_ops send` 能点开，
+`agent_message`、`bg_job` 完成消息、`/bg show` 默认点不开。所有带折叠的自定义卡片统一走
+`lib/tui/click-expand.ts` 的 `clickableCard()` 补一层 `MouseRegion`：
 
 - 点击只翻**本张**卡片；ctrl+o 走全局 `toolOutputExpanded`、覆盖所有卡片 —— 和工具块同一套语义。
-- 状态放模块内的 `WeakMap`（键是 `CustomMessage` 对象）：`CustomMessageComponent.rebuild()` 在 ctrl+o /
-  主题切换 / `outputPad` 变化时都会重新调用渲染器、重建组件，状态放组件字段里会丢。
-- 卡片按状态自己重建内部 `Box`：点击只换来一帧 render，`MessageRenderOptions` 没有 `invalidate` 钩子，
+- 状态按消息 / entry 对象存在模块内的 `WeakMap`：`CustomMessageComponent.rebuild()` /
+  `CustomEntryComponent.rebuild()` 在 ctrl+o / 主题切换 / `outputPad` 变化时都会重新调用渲染器、
+  重建组件，状态放组件字段里会丢。
+- 卡片按状态自己重建内部组件：点击只换来一帧 render，`MessageRenderOptions` 没有 `invalidate` 钩子，
   内容必须在点击回调里就换好。
 - 只在全屏（alt-screen）模式有鼠标事件；主屏模式 pi 根本没有鼠标分发。
-- entry 渲染器（`/agent list`、`/bg` 等卡片）同样没有点击处理，本次只补了消息卡片。
+- 不折叠的卡片（`/agent list` 树卡片、`/progress`、`/cron` 提示、`reply_reminder`、cron 触发消息等）
+  不需要包。
 
 ### pi 上游补上之后怎么删
 
-`CustomMessageComponent.rebuild()` 里如果出现 `new MouseRegion(component, …)`（与 `tool-execution.js`
-的写法相同），说明 pi 已经自己接管点击：
+`CustomMessageComponent.rebuild()` 或 `CustomEntryComponent.rebuild()` 里如果出现
+`new MouseRegion(component, …)`（与 `tool-execution.js` 的写法相同），说明 pi 已经自己接管点击：
 
 ```bash
-rg -n "new MouseRegion" node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/custom-message.js
+rg -n "new MouseRegion" \
+  node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/custom-message.js \
+  node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/custom-entry.js
 ```
 
 有输出就按下面收尾：
 
-1. 删掉 `agent-message.ts` 里的 `MouseRegion` 包装、`AgentMessageCard`、`expansions` / `syncExpansion()`；
+1. 删掉 `lib/tui/click-expand.ts`，`agent-message.ts` / `bg-message.ts` / `bg-info.ts` 改为直接返回构建
+   结果、读 `options.expanded`；
 2. 渲染器回到只读 `options.expanded` 的纯函数，点击交给 pi（它的 `setExpanded()` 会重新调用渲染器）；
-3. 如果上游连逐条展开状态（`messageId`）一起补了，本节整段删掉；
-4. 删掉 `tests/pi-herdr-agent.test.ts` 里 "agent message card expands on left click" 那条测试，再跑
-   `node --test tests/pi-herdr-agent.test.ts`。
+3. 如果上游连逐条展开状态（`messageId` / entry id）一起补了，本节整段删掉；
+4. 删掉 `tests/pi-herdr-agent.test.ts` 里 "agent message card expands on left click" 与
+   `tests/pi-bg.test.ts` 里对应的点击测试，再跑这两个测试文件。
 
 ## 宽度
 

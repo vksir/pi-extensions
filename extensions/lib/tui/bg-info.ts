@@ -28,7 +28,8 @@
  * 同一 entry 也承载 `/bg` 的零散提示行（`lines`，缺 id、已终止之类），那时退回单行 Box 排版。
  *
  * `/bg show <id>` 走第三种排版（`detail`）：头块（id / 命令 / 全文路径）照原样画，正文与 builtin bash
- * 工具结果一样只留最后 5 个视觉行，展开（ctrl+o）显示全文：
+ * 工具结果一样只留最后 5 个视觉行，左键点击或 ctrl+o 展开全文（走 `click-expand.ts`，与工具块同一套
+ * 语义：点击只翻本张，ctrl+o 覆盖全部）：
  *
  *   bg_job 8f21c0aa — bash_bg · done · exit 0 · 12.4s
  *   command: seq 1 120
@@ -44,6 +45,7 @@
 import type { EntryRenderer, KeybindingHints, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Spacer, Text, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { renderLineBox, type EntryLine } from "../render.ts";
+import { clickableCard } from "./click-expand.ts";
 import { VisualTailPreview } from "./visual-tail.ts";
 
 /** `/bg` 卡片的 customType。 */
@@ -90,7 +92,10 @@ const STATUS_STYLE: Record<BgInfoJob["status"], { tone: ThemeColor; mark: string
 /** 渲染器本体；扩展用 `pi.registerEntryRenderer(BG_INFO_ENTRY, bgInfoEntryRenderer)` 挂上。 */
 export const bgInfoEntryRenderer: EntryRenderer<BgInfoEntry> = (entry, options, theme) => {
 	const data = entry.data;
-	if (data?.detail) return detailBox(data.detail, options.expanded, theme, options);
+	if (data?.detail) {
+		const detail = data.detail;
+		return clickableCard(entry, options.expanded, (expanded) => detailBox(detail, expanded, theme, options));
+	}
 	if (!data?.jobs) return renderLineBox(theme, data?.lines ?? []);
 	return jobListBox(data.jobs, theme, data.all === true);
 };
