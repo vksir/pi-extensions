@@ -316,6 +316,7 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 
 约束：
 
+- **传输**：新 core 上 agent 消息走 hc 文档收件箱 `am.<id>`（`doc.get` / `doc.set` + `docs` 事件）：发送方带版本号 CAS 追加，接收方订阅并取走清空，完全不碰终端输入框；目标没有 `pi.agent.inbox=doc1` label 或旧 core 退回 `terminal.send`（终端输入里的 `input` hook 与草稿拆分继续保留）。设计取舍见 [ADR-0019](docs/adr/0019-agent-messages-travel-via-hc-doc-inbox.md)。
 - **派发**：收到 agent 消息一律原样交给 pi：空闲就起一轮，忙就按 pi 的 steering / follow-up 模式插进当前轮；扩展不吞消息、不排队、不合并。收工时如果自己还欠着 `ask` 的回信：先用 `agent_before_settle` 提醒自己一次并续一轮，仍不回就给对方补一条 `type="notice"`。设计取舍见 [ADR-0012](docs/adr/0012-agent-replies-are-sends.md)、[ADR-0013](docs/adr/0013-inbound-messages-are-inserted-not-queued.md) 与 [ADR-0016](docs/adr/0016-reply-duty-and-event-driven-ledger.md)。
 - **等回信**：发出的 `ask` 记一笔（同一目标一条）；收到任意一条 `reply` 或对方的 `notice` 就整笔销掉；`send` 是单向消息，不记账。A 只订阅 hc 事件，不轮询：`blocked` / `error` 发提醒，`finished` / `removed` 核一次并补 `It exited without replying.`；`idle` / `done` 的停住提醒归对方自己（`agent_before_settle`）。收工前的催回信在 TUI 里显示为一张 `agent_message  ↻ still owes a reply` 卡片（标签与普通消息卡片同字同色）；通知先发成功再销账，发不出去留账，等下一次事件再试。
 - **空闲销毁**：子 agent 在 settle 之后开始计时，安静满 `destroy_time`（默认 180 秒）就自己 `ctx.shutdown()`，pi 退出后 hc 按 `rm: true` 删掉终端；会话文件仍在磁盘上，按 id `resume` 就能回来。`0` 表示永不销毁。

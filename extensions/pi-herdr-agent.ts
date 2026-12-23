@@ -19,7 +19,12 @@
  *   （整棵树的树深上限，由 root 读配置后传递给整棵树）。
  *
  * 消息（派发规则）：
- * - `agent_ops send` 不检查对方状态：派活与回信都用它，扩展只负责把消息送进对方终端。
+ * - `agent_ops send` 不检查对方状态：派活与回信都用它，扩展只负责把消息送进对方收件箱。
+ *   （旧 core / 旧对端退回终端输入，见下一条。）
+ * - 新通道是 hc 的 core 级文档 `am.<id>` 收件箱（`doc.get` / `doc.set` + `docs` 事件）：
+ *   发送方带版本号追加，收件方订阅自己的文档、取走并清空；消息不碰终端输入框，
+ *   不会和用户的草稿 / `/` 命令混在一起。旧 core 或没有 `pi.agent.inbox` 能力的对方
+ *   仍退回 `terminal.send`（输入框里的消息由 `input` hook 兜底）。
  * - 收到消息一律原样放行：空闲就起一轮，忙就由 pi 按 steering / follow-up 模式插进当前轮。
  *   扩展不吞消息、不排队、不合并 —— 谁该读、什么时候读由 pi 与模型决定。
  * - 回信由模型自己决定：扩展只补一条「对方整棵子树都退出了、还没回信」的通知。
@@ -138,6 +143,19 @@ const MAX_DEPTH_ENV = "PI_AGENT_MAX_DEPTH";
 /** settings.json 里的扩展配置键。 */
 const SETTINGS_KEY = "pi-herdr-agent";
 
+/** agent 收件箱文档：`am.<agentId>`（hc doc 名最多 32 位小写 `a-z0-9._-`）。 */
+const INBOX_DOC_PREFIX = "am.";
+
+/** 终端 label：声明本 agent 能收 doc 收件箱；旧版本没有它，发送方退回 terminal.send。 */
+const INBOX_LABEL = "pi.agent.inbox";
+const INBOX_LABEL_VALUE = "doc1";
+
+/** 收件箱文档的乐观锁重试次数：冲突只来自并发发件 / 收件，通常一两次就成功。 */
+const INBOX_CAS_ATTEMPTS = 32;
+
+/** 收件箱订阅 / 读取失败后的重连间隔。 */
+const DEFAULT_INBOX_RETRY_MS = 5_000;
+
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 // ─── 类型 ───
@@ -208,6 +226,8 @@ export interface HerdrAgentOptions {
 	replyExitGraceMs?: number;
 	/** 空闲销毁的调度：每 ms 毫秒回调一次、返回取消函数；默认 setInterval。 */
 	schedule?: (tick: () => void, ms: number) => () => void;
+	/** 收件箱订阅 / 读取失败后的重连间隔（毫秒）；默认 5 秒。 */
+	inboxRetryMs?: number;
 }
 
 // ─── 扩展入口 ───
@@ -274,6 +294,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	const schedule = options.schedule ?? defaultSchedule;
 	/** `kill` 每次按键后的宽限；测试可缩短。 */
 	const killGraceMs = options.killGraceMs ?? KILL_GRACE_S * 1000;
+	/** 收件箱断线重连间隔；测试可缩短。 */
+	const inboxRetryMs = options.inboxRetryMs ?? DEFAULT_INBOX_RETRY_MS;
 	/** 目标退出后等回信的宽限；测试可设为 0。 */
 	const replyExitGraceMs = options.replyExitGraceMs ?? DEFAULT_REPLY_EXIT_GRACE_MS;
 
@@ -328,6 +350,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		extensionClosed = false;
 		await syncRootId(ctx);
 		warnIfQueueModesAreNotAll(ctx);
+		await ensureInbox();
 	});
 
 	/** 显示名：子 agent 用注入的 env，根用会话名。只用于消息首行。 */
@@ -765,39 +788,301 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// ─── 入站消息 ───
 
+	/** 收件箱与终端输入两条路共用：把一条 agent 信封交给 pi（卡片 + 台账）。 */
+	const handleEnvelope = (
+		raw: string,
+		envelope: AgentEnvelope,
+		deliverAs: "steer" | "followUp" = "steer",
+	): void => {
+		stopDestroyCountdown();
+
+		// reply / notice 都表示对方对这笔 ask 有了交代；send / ask 不算回答。
+		if (envelope.type === "reply" || envelope.type === "notice") dropOutbound(envelope.from);
+
+		// 原文不进 TUI：转成自定义消息，模型看到的还是同一份 XML，界面画成卡片。
+		// 忙时 steer 插进当前轮，闲时起一轮 —— 与 pi 的原生插入语义一致。
+		pi.sendMessage<AgentMessageDetails>(
+			{
+				customType: AGENT_MESSAGE,
+				content: stripHcTransport(raw),
+				display: true,
+				details: { from: envelope.from, name: envelope.name, type: envelope.type, body: envelope.body },
+			},
+			{ deliverAs, triggerTurn: true },
+		);
+
+		// ask 要回：消息真的投进上下文之后才记这笔账，吞掉的消息不催回复。
+		if (envelope.type === "ask") rememberAsk(envelope);
+	};
+
+	// ─── 收件箱（hc doc） ───
+
+	let docsUnsupported = false;
+	let inboxEventsUnsupported = false;
+	let inboxSubscription: HcSubscription | undefined;
+	let inboxSubscribedDoc: string | undefined;
+	let inboxWatching: Promise<boolean> | undefined;
+	let inboxRetryTimer: ReturnType<typeof setTimeout> | undefined;
+	let inboxDrainTimer: ReturnType<typeof setTimeout> | undefined;
+	let inboxDraining = false;
+	let inboxDrainAgain = false;
+	let inboxGeneration = 0;
+	/** 本轮已投递但还没成功从文档里删掉的 message id：CAS 冲突重试时不重复投递。 */
+	const inboxDeliveredIds = new Set<string>();
+
+	const scheduleInboxRetry = (): void => {
+		if (extensionClosed || inboxRetryTimer) return;
+		const timer = setTimeout(() => {
+			inboxRetryTimer = undefined;
+			if (!extensionClosed) void ensureInbox();
+		}, inboxRetryMs);
+		timer.unref?.();
+		inboxRetryTimer = timer;
+	};
+
+	const scheduleInboxDrain = (): void => {
+		if (extensionClosed) return;
+		if (inboxDraining) {
+			inboxDrainAgain = true;
+			return;
+		}
+		if (inboxDrainTimer) return;
+		const timer = setTimeout(() => {
+			inboxDrainTimer = undefined;
+			void drainInbox();
+		}, 0);
+		timer.unref?.();
+		inboxDrainTimer = timer;
+	};
+
+	const closeInbox = (): void => {
+		inboxGeneration += 1;
+		inboxSubscription?.close();
+		inboxSubscription = undefined;
+		inboxSubscribedDoc = undefined;
+		inboxWatching = undefined;
+		if (inboxRetryTimer) {
+			clearTimeout(inboxRetryTimer);
+			inboxRetryTimer = undefined;
+		}
+		if (inboxDrainTimer) {
+			clearTimeout(inboxDrainTimer);
+			inboxDrainTimer = undefined;
+		}
+		inboxDrainAgain = false;
+		inboxDeliveredIds.clear();
+	};
+
+	const applyInboxMessage = (docName: string, message: HcWatchMessage): void => {
+		switch (message.kind) {
+			case "snapshot":
+			case "missed":
+				scheduleInboxDrain();
+				return;
+			case "event": {
+				if (inboxSubscribedDoc !== docName) return;
+				if (message.type !== "doc") return;
+				const changed = message.data?.name;
+				if (typeof changed === "string" && changed !== docName) return;
+				scheduleInboxDrain();
+				return;
+			}
+			case "lost":
+				if (inboxSubscribedDoc !== docName) return;
+				inboxSubscription = undefined;
+				inboxSubscribedDoc = undefined;
+				scheduleInboxRetry();
+				return;
+			case "heartbeat":
+				return;
+		}
+	};
+
+	/**
+	 * 订阅自己的收件箱文档，并在终端 label 上声明收件能力。
+	 * 旧 core / 旧连接不支持 doc 或 docs 事件时返回 false，收发都退回 terminal.send。
+	 */
+	const ensureInbox = async (): Promise<boolean> => {
+		if (extensionClosed || docsUnsupported || inboxEventsUnsupported) return false;
+		const subscribe = hc.subscribe;
+		if (!hc.docGet || !hc.docSet || !subscribe) return false;
+		const docName = inboxDocName(myId);
+		if (inboxSubscribedDoc === docName && inboxSubscription) {
+			scheduleInboxDrain();
+			return true;
+		}
+		if (inboxWatching) return inboxWatching;
+
+		const generation = inboxGeneration;
+		const watching = (async (): Promise<boolean> => {
+			if (inboxSubscribedDoc && inboxSubscribedDoc !== docName) {
+				inboxSubscription?.close();
+				inboxSubscription = undefined;
+				inboxSubscribedDoc = undefined;
+			}
+			try {
+				const subscription = await subscribe({ docs: [docName] }, (message) =>
+					applyInboxMessage(docName, message),
+				);
+				if (extensionClosed || generation !== inboxGeneration) {
+					subscription.close();
+					return false;
+				}
+				inboxSubscription = subscription;
+				inboxSubscribedDoc = docName;
+				// 写不进 label 只影响别人选哪条发送通道，本端仍然能收 doc。
+				try {
+					await hc.label({ terminal: self, labels: { [INBOX_LABEL]: INBOX_LABEL_VALUE } });
+				} catch {
+					// ignore
+				}
+				scheduleInboxDrain();
+				return true;
+			} catch (error) {
+				if (isDocUnsupportedError(error) || (error instanceof HcError && error.kind === "invalid_params")) {
+					inboxEventsUnsupported = true;
+					return false;
+				}
+				scheduleInboxRetry();
+				return false;
+			}
+		})();
+		inboxWatching = watching;
+		try {
+			return await watching;
+		} finally {
+			if (inboxWatching === watching) inboxWatching = undefined;
+		}
+	};
+
+	/** 取走收件箱里的消息交给 pi，再用乐观锁把文档清空；冲突就重读重试。 */
+	const drainInbox = async (): Promise<void> => {
+		if (extensionClosed || docsUnsupported) return;
+		const docGet = hc.docGet;
+		const docSet = hc.docSet;
+		if (!docGet || !docSet) return;
+		if (inboxDraining) {
+			inboxDrainAgain = true;
+			return;
+		}
+		inboxDraining = true;
+		const generation = inboxGeneration;
+		const docName = inboxDocName(myId);
+		try {
+			for (let round = 0; round < INBOX_CAS_ATTEMPTS; round++) {
+				if (extensionClosed || generation !== inboxGeneration) return;
+				let current;
+				try {
+					current = await docGet(docName);
+				} catch (error) {
+					if (isDocUnsupportedError(error)) {
+						docsUnsupported = true;
+						return;
+					}
+					scheduleInboxRetry();
+					return;
+				}
+				if (extensionClosed || generation !== inboxGeneration) return;
+				const messages = parseInboxMessages(current.value);
+				if (messages.length === 0) {
+					inboxDeliveredIds.clear();
+					return;
+				}
+				for (const message of messages) {
+					if (inboxDeliveredIds.has(message.id)) continue;
+					inboxDeliveredIds.add(message.id);
+					const envelope = parseAgentEnvelope(message.text);
+					if (envelope) handleEnvelope(message.text, envelope, "steer");
+					else appendNote(`dropped malformed agent message in ${docName}`);
+				}
+				try {
+					await docSet(docName, null, current.version);
+					inboxDeliveredIds.clear();
+					return;
+				} catch (error) {
+					if (error instanceof HcError && error.kind === "conflict") continue;
+					if (isDocUnsupportedError(error)) {
+						docsUnsupported = true;
+						return;
+					}
+					scheduleInboxRetry();
+					return;
+				}
+			}
+			scheduleInboxRetry();
+		} finally {
+			inboxDraining = false;
+			if (inboxDrainAgain) {
+				inboxDrainAgain = false;
+				scheduleInboxDrain();
+			}
+		}
+	};
+
+	/** 往目标收件箱文档追加一条消息；旧 core / 没有 doc 方法时返回 false 让调用方回退。 */
+	const enqueueInbox = async (targetId: string, text: string): Promise<boolean> => {
+		const docGet = hc.docGet;
+		const docSet = hc.docSet;
+		if (docsUnsupported || !docGet || !docSet) return false;
+		const docName = inboxDocName(targetId);
+		for (let attempt = 0; attempt < INBOX_CAS_ATTEMPTS; attempt++) {
+			let current;
+			try {
+				current = await docGet(docName);
+			} catch (error) {
+				if (isDocUnsupportedError(error)) {
+					docsUnsupported = true;
+					return false;
+				}
+				throw error;
+			}
+			const next = [...parseInboxMessages(current.value), { id: randomBytes(8).toString("hex"), text }];
+			try {
+				await docSet(docName, next, current.version);
+				return true;
+			} catch (error) {
+				if (error instanceof HcError && error.kind === "conflict") continue;
+				if (isDocUnsupportedError(error)) {
+					docsUnsupported = true;
+					return false;
+				}
+				throw error;
+			}
+		}
+		throw new HcError("conflict", `could not enqueue a message for ${targetId}`);
+	};
+
+	/** 目前只有声明了收件箱能力（或刚由同代代码拉起的子终端）才走 doc；否则走终端输入。 */
+	const deliverToAgent = async (options: {
+		id: string;
+		address: string;
+		text: string;
+		labels?: Record<string, string>;
+		assumeInbox?: boolean;
+	}): Promise<void> => {
+		const inboxCapable =
+			options.assumeInbox || options.labels?.[INBOX_LABEL] === INBOX_LABEL_VALUE;
+		if (inboxCapable && (await enqueueInbox(options.id, options.text))) return;
+		await hc.send({ terminal: options.address, caller: self, text: options.text });
+	};
+
 	// 有新活就不销毁：不管是 agent 消息还是人直接打字，都发生在 agent_start 之前。
 	pi.on("input", (event, ctx) => {
 		stopDestroyCountdown();
 
-		const handleEnvelope = (raw: string, envelope: AgentEnvelope): void => {
-			// reply / notice 都表示对方对这笔 ask 有了交代；send / ask 不算回答。
-			if (envelope.type === "reply" || envelope.type === "notice") dropOutbound(envelope.from);
-
-			// 原文不进 TUI：转成自定义消息，模型看到的还是同一份 XML，界面画成卡片。
-			// 忙时 steer 插进当前轮，闲时起一轮 —— 与 pi 的原生插入语义一致。
-			pi.sendMessage<AgentMessageDetails>(
-				{
-					customType: AGENT_MESSAGE,
-					content: stripHcTransport(raw),
-					display: true,
-					details: { from: envelope.from, name: envelope.name, type: envelope.type, body: envelope.body },
-				},
-				{ deliverAs: event.streamingBehavior === "followUp" ? "followUp" : "steer", triggerTurn: true },
-			);
-
-			// ask 要回：消息真的投进上下文之后才记这笔账，吞掉的消息不催回复。
-			if (envelope.type === "ask") rememberAsk(envelope);
-		};
-
 		const envelope = parseAgentEnvelope(event.text);
 		if (envelope) {
-			handleEnvelope(event.text, envelope);
+			handleEnvelope(
+				event.text,
+				envelope,
+				event.streamingBehavior === "followUp" ? "followUp" : "steer",
+			);
 			return { action: "handled" as const };
 		}
 
-		// hc 的 terminal.send 会等输入框草稿；等满 HC_DRAFT_MS（默认 60s）就把消息接在
-		// 草稿后面回车，实际输入是 `草稿< hc from=…><agent_message …>`。消息不在开头，
-		// 上面的解析会失败。切出消息、把草稿放回输入框，别让半截草稿跟着进上下文。
+		// 旧通道（terminal.send）会把消息接在草稿后面回车，实际输入是
+		// `草稿< hc from=…><agent_message …>`。消息不在开头，上面的解析会失败。
+		// 切出消息、把草稿放回输入框，别让半截草稿跟着进上下文。
 		if (typeof ctx?.ui?.setEditorText !== "function") return;
 		const split = splitDraftFromEnvelope(event.text);
 		if (!split) return;
@@ -831,21 +1116,22 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		} catch {
 			return;
 		}
-		const addressById = new Map<string, string>();
+		const terminalById = new Map<string, HcTerminal>();
 		for (const terminal of terminals) {
 			if (terminal.state !== "live") continue;
 			const id = agentIdOf(terminal);
-			if (id) addressById.set(id, terminal.address);
+			if (id) terminalById.set(id, terminal);
 		}
 
 		const body = piHerdrAgentPrompt.notices.selfStoppedWithoutReply();
 		for (const [id] of pending) {
-			const address = addressById.get(id);
-			if (!address || id === myId) continue;
+			const target = terminalById.get(id);
+			if (!target || id === myId) continue;
 			try {
-				await hc.send({
-					terminal: address,
-					caller: self,
+				await deliverToAgent({
+					id,
+					address: target.address,
+					labels: target.labels,
 					text: formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "notice", body }),
 				});
 			} catch (error) {
@@ -901,6 +1187,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		awaitingReply.clear();
 		owedReplies.clear();
 		closeChildrenWatch();
+		closeInbox();
 
 		// 只有真正退出（quit）才收尸；/reload、/new、/resume、/fork 不动子 agent。
 		if (event.reason === "quit") {
@@ -1185,9 +1472,10 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 		const asked = rememberAnswer({ id, name }, run.address);
 		try {
-			await hc.send({
-				terminal: run.address,
-				caller: self,
+			await deliverToAgent({
+				id,
+				address: run.address,
+				assumeInbox: true,
 				text: formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "ask", body: prompt }),
 			});
 		} catch (error) {
@@ -1392,9 +1680,10 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				? rememberAnswer({ id: target.row.id, name: target.row.name }, target.terminal.address)
 				: undefined;
 		try {
-			await hc.send({
-				terminal: target.terminal.address,
-				caller: self,
+			await deliverToAgent({
+				id: target.row.id,
+				address: target.terminal.address,
+				labels: target.terminal.labels,
 				text: formatAgentEnvelope({
 					from: myId,
 					name: displayName(ctx),
@@ -1540,6 +1829,42 @@ function statusFromEvent(data: Record<string, unknown> | undefined): HcStatus | 
 /** 事件只带状态、不带整条记录：按「还活着」组装一份够判定的形状。 */
 function liveRecord(status: HcStatus | null): Pick<HcTerminal, "state" | "status"> {
 	return { state: "live", status };
+}
+
+/** 收件箱文档里的单条消息：id 用于 CAS 冲突重试自救，text 是完整信封。 */
+export interface InboxMessage {
+	id: string;
+	text: string;
+}
+
+/** agent id → 收件箱文档名；按 hc 的文档名规则压成 32 位以内的小写安全名。 */
+export function inboxDocName(agentId: string): string {
+	const cleaned = agentId
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9._-]/g, "-")
+		.slice(0, 32 - INBOX_DOC_PREFIX.length);
+	return `${INBOX_DOC_PREFIX}${cleaned || "unknown"}`;
+}
+
+/** 文档值 → 消息数组；null（从未写过 / 已清空）和形状不对的值都当空。 */
+export function parseInboxMessages(value: unknown): InboxMessage[] {
+	if (!Array.isArray(value)) return [];
+	return value.filter(
+		(item): item is InboxMessage =>
+			typeof item === "object" &&
+			item !== null &&
+			typeof (item as InboxMessage).id === "string" &&
+			typeof (item as InboxMessage).text === "string",
+	);
+}
+
+/** 旧 core 没有 doc 方法 / docs 事件能力：可以退回 terminal.send。 */
+export function isDocUnsupportedError(error: unknown): boolean {
+	return (
+		error instanceof HcError &&
+		(error.kind === "method_not_found" || error.kind === "unsupported" || error.kind === "needs_update")
+	);
 }
 
 /** 默认调度器：`setInterval`，返回取消函数。 */

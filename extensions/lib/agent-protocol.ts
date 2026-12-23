@@ -1,9 +1,10 @@
 /**
  * agent 之间的消息格式（纯函数，无 I/O，便于测试）。
  *
- * 消息经 hc 的 `terminal.send` 打进对方终端的输入框，对端 pi 收到的是普通用户输入。
- * hc 自己会给「发给 agent 的消息」套一层 `<hc from="t4m">…</hc>`（`notes = false` 时才不套），
- * 所以解析时先剥这层。
+ * 新通道把信封写进对方在 hc 上的 `am.<id>` 文档收件箱（旧 core / 旧版对端退回 `terminal.send`
+ * 打进输入框，此时对端 pi 收到的才是普通用户输入）。文档里的 JSON 文本原样保存，不套运输层；
+ * 旧通道里 hc 会给「发给 agent 的消息」套一层 `<hc from="t4m">…</hc>`（`notes = false` 时才不套），
+ * 所以解析时仍先剥这层。
  *
  *   <agent_message from="a7k2" name="reviewer" type="ask">
  *     <content>

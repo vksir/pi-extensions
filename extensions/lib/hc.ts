@@ -121,6 +121,17 @@ export interface HcKeysParams {
 	keys: string[];
 }
 
+/** `doc.get`：文档值（从未写过为 null）与乐观锁版本号。 */
+export interface HcDocGetResult {
+	value: unknown;
+	version: number;
+}
+
+/** `doc.set` 返回的新版本号。 */
+export interface HcDocSetResult {
+	version: number;
+}
+
 export interface HcClient {
 	run(params: HcRunParams): Promise<HcRunResult>;
 	send(params: HcSendParams): Promise<HcSendResult>;
@@ -130,7 +141,11 @@ export interface HcClient {
 	label(params: HcLabelParams): Promise<HcTerminal>;
 	keys(params: HcKeysParams): Promise<unknown>;
 	kill(terminal: string): Promise<HcTerminal>;
-	/** 订阅终端事实变化（framed 连接）；旧 core 上会抛 `unsupported`。 */
+	/** 读一个 core 级 JSON 文档；旧 core 上没有这个方法时抛 `method_not_found`。 */
+	docGet?(name: string): Promise<HcDocGetResult>;
+	/** 带版本号覆盖写文档（`null` 删除值但保留版本）；版本不符抛 `conflict`。 */
+	docSet?(name: string, value: unknown, version: number): Promise<HcDocSetResult>;
+	/** 订阅事实变化（framed 连接）；旧 core 上会抛 `unsupported`。 */
 	subscribe?(params: HcSubscribeParams, onMessage: (message: HcWatchMessage) => void): Promise<HcSubscription>;
 	/** 关闭底层连接与订阅；之后再用会重新懒建。 */
 	close?(): void;
@@ -193,6 +208,7 @@ export interface HcSubscription {
 }
 
 interface RpcErrorShape {
+	code?: number;
 	message?: string;
 	data?: { kind?: string };
 }
@@ -218,7 +234,7 @@ interface SubscriptionState {
 }
 
 function rpcError(message: RpcMessage): HcError {
-	const kind = message.error?.data?.kind ?? "error";
+	const kind = message.error?.data?.kind ?? (message.error?.code === -32601 ? "method_not_found" : "error");
 	return new HcError(kind, message.error?.message ?? kind);
 }
 
@@ -671,6 +687,12 @@ export function createHcClient(socketPath: string): HcClient {
 		},
 		async kill(terminal) {
 			return (await rpc("terminal.kill", { terminal })) as HcTerminal;
+		},
+		async docGet(name) {
+			return (await rpc("doc.get", { name })) as HcDocGetResult;
+		},
+		async docSet(name, value, version) {
+			return (await rpc("doc.set", { name, value, version })) as HcDocSetResult;
 		},
 		async subscribe(params, onMessage) {
 			return connection.subscribe(params, onMessage);

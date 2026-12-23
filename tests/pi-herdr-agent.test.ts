@@ -25,6 +25,8 @@ import {
 	parseMaxDepth,
 	readSessionFacts,
 	rootIdOf,
+	inboxDocName,
+	parseInboxMessages,
 	splitDraftFromEnvelope,
 	workStateOf,
 	type AgentRow,
@@ -187,12 +189,21 @@ function matchesWatcher(
 	record: HcTerminal | undefined,
 	address?: string,
 ): boolean {
+	// 只按文档订阅时听不到终端事件（与 hc 的“命名收窄”一致）。
+	if (params.docs?.length && !params.terminal && !params.children_of && !params.labels) return false;
 	if (params.terminal && params.terminal !== (address ?? record?.address)) return false;
 	if (params.children_of && record?.parent !== params.children_of) return false;
 	for (const [key, value] of Object.entries(params.labels ?? {})) {
 		if (record?.labels[key] !== value) return false;
 	}
 	return true;
+}
+
+function matchesDocWatcher(params: HcSubscribeParams, name: string): boolean {
+	if (!params.docs?.length) return false;
+	return params.docs.some((pattern) =>
+		pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern,
+	);
 }
 
 class FakeHc implements HcClient {
@@ -205,11 +216,29 @@ class FakeHc implements HcClient {
 		onMessage: (message: HcWatchMessage) => void;
 		closed: boolean;
 	}[] = [];
+	/** 文档存储：null 删除值但保留版本，与真实 core 一致。 */
+	readonly docs = new Map<string, { value: unknown; version: number }>();
 	private seq = 0;
 
-	/** `events: true` 时才有 subscribe：默认让老轮询路径继续跑原有断言。 */
-	constructor(options: { events?: boolean } = {}) {
-		if (!options.events) return;
+	/** `events: true` 时才有 subscribe：默认让老轮询路径继续跑原有断言；`docs: true` 开收件箱。 */
+	constructor(options: { events?: boolean; docs?: boolean } = {}) {
+		if (options.docs) {
+			this.docGet = async (name) => {
+				this.record("doc.get", { name });
+				const entry = this.docs.get(name);
+				return entry ? { value: entry.value, version: entry.version } : { value: null, version: 0 };
+			};
+			this.docSet = async (name, value, version) => {
+				this.record("doc.set", { name, value, version });
+				const current = this.docs.get(name)?.version ?? 0;
+				if (version !== current) throw new HcError("conflict", "version conflict");
+				const next = current + 1;
+				this.docs.set(name, { value, version: next });
+				this.emitDoc(name, next);
+				return { version: next };
+			};
+		}
+		if (!options.events && !options.docs) return;
 		this.subscribe = async (params, onMessage) => {
 			this.record("subscribe", params);
 			const watcher = { params, onMessage, closed: false };
@@ -231,6 +260,16 @@ class FakeHc implements HcClient {
 	}
 
 	subscribe?: HcClient["subscribe"];
+	docGet?: HcClient["docGet"];
+	docSet?: HcClient["docSet"];
+
+	/** 把文档事件推给匹配的订阅。 */
+	emitDoc(name: string, version: number): void {
+		for (const watcher of this.watchers) {
+			if (watcher.closed || !matchesDocWatcher(watcher.params, name)) continue;
+			watcher.onMessage({ kind: "event", seq: ++this.seq, type: "doc", data: { name, version } });
+		}
+	}
 
 	/** 把一条终端事件推给匹配的订阅（快照不重发，测试自己改 terminals）。 */
 	emit(type: string, address: string, data: Record<string, unknown> = {}): void {
@@ -345,6 +384,7 @@ async function setup(
 		schedule?: (tick: () => void, ms: number) => () => void;
 		killGraceMs?: number;
 		replyExitGraceMs?: number;
+		inboxRetryMs?: number;
 		/** 假 pi 的 settings.json 快照（`extensionSetting` 等）。 */
 		settings?: FakePi["settings"];
 	} = {},
@@ -365,6 +405,7 @@ async function setup(
 		schedule: options.schedule,
 		killGraceMs: options.killGraceMs,
 		replyExitGraceMs: options.replyExitGraceMs,
+		inboxRetryMs: options.inboxRetryMs,
 	});
 	return { pi, hc };
 }
@@ -379,6 +420,11 @@ function noticeBodies(pi: FakePi): string[] {
 		.map((entry) => parseAgentEnvelope(String(entry.message.content)))
 		.filter((envelope) => envelope?.type === "notice")
 		.map((envelope) => String(envelope?.body ?? ""));
+}
+
+/** 等收件箱的 0ms 排空定时器与重连定时器跑完。 */
+async function flush(ms = 10): Promise<void> {
+	await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** 走一次 `agent_ops send`，默认发 ask。 */
@@ -585,6 +631,244 @@ test("ask messages carry the note; send and reply messages do not", async () => 
 	const replyText = String(hc.callsOf("send")[1].params.text);
 	assert.ok(!replyText.includes("<note>"));
 	assert.equal(parseAgentEnvelope(replyText)?.type, "reply");
+});
+
+// ─── hc doc 收件箱 ───
+
+test("inbox doc names fit hc document names and parse only valid messages", () => {
+	assert.equal(inboxDocName("5e6f70"), "am.5e6f70");
+	assert.equal(inboxDocName(" T4M "), "am.t4m");
+	assert.equal(inboxDocName("a/b:c"), "am.a-b-c");
+	assert.equal(inboxDocName(""), "am.unknown");
+	const long = inboxDocName("A".repeat(80));
+	assert.equal(long.length, 32);
+	assert.match(long, /^am\.[a-z0-9._-]+$/);
+
+	assert.deepEqual(parseInboxMessages(null), []);
+	assert.deepEqual(parseInboxMessages({ messages: [] }), []);
+	assert.deepEqual(parseInboxMessages([{ id: "m1", text: "x" }, { id: 2, text: "y" }, null]), [
+		{ id: "m1", text: "x" },
+	]);
+});
+
+test("send writes to the target's inbox doc instead of typing into its terminal", async () => {
+	const hc = new FakeHc({ events: true, docs: true });
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({
+			address: "t10",
+			name: "reviewer",
+			parent: "t4m",
+			labels: { "pi.agent": "aaaa", "pi.agent.inbox": "doc1" },
+		}),
+	];
+	const { pi } = await setup({ hc });
+
+	const result = await pi.tools
+		.get("agent_ops")!
+		.execute("call", { action: "send", id: "aaaa", message: "hi" }, undefined, undefined, context());
+	assert.match(toolResultText(result), /^Sent to aaaa \(reviewer\)\.$/);
+	assert.equal(hc.callsOf("send").length, 0);
+
+	const doc = hc.docs.get("am.aaaa");
+	assert.equal(doc?.version, 1);
+	const messages = parseInboxMessages(doc?.value);
+	assert.equal(messages.length, 1);
+	const envelope = parseAgentEnvelope(messages[0].text);
+	assert.equal(envelope?.from, "t4m");
+	assert.equal(envelope?.type, "ask");
+	assert.equal(envelope?.body, "hi");
+	assert.match(messages[0].text, /<note>/);
+	assert.deepEqual(hc.callsOf("doc.set")[0].params.version, 0);
+});
+
+test("a target without the inbox label stays on the legacy terminal channel", async () => {
+	const hc = new FakeHc({ events: true, docs: true });
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({ address: "t10", name: "old", parent: "t4m", labels: { "pi.agent": "aaaa" } }),
+	];
+	const { pi } = await setup({ hc });
+	await sendTo(pi, "aaaa", "hi");
+
+	assert.equal(hc.callsOf("send").length, 1);
+	assert.equal(hc.docs.size, 0);
+});
+
+test("an old core without doc methods falls back to terminal.send once and remembers", async () => {
+	const hc = new FakeHc({ events: true, docs: true });
+	hc.terminals = [
+		terminal({ address: "t4m", labels: {} }),
+		terminal({
+			address: "t10",
+			name: "kid",
+			parent: "t4m",
+			labels: { "pi.agent": "aaaa", "pi.agent.inbox": "doc1" },
+		}),
+	];
+	let docGets = 0;
+	hc.docGet = async () => {
+		docGets += 1;
+		throw new HcError("method_not_found", "doc.get");
+	};
+	const { pi } = await setup({ hc });
+
+	await sendTo(pi, "aaaa", "one");
+	await sendTo(pi, "aaaa", "two");
+	assert.equal(hc.callsOf("send").length, 2);
+	assert.equal(docGets, 1, "unsupported doc methods are cached");
+});
+
+test("launch delivers the initial ask through the child's inbox doc", async () => {
+	const hc = new FakeHc({ events: true, docs: true });
+	const { pi } = await setup({ hc });
+
+	const result = await pi.tools
+		.get("agent")!
+		.execute("call", { prompt: "do the thing" }, undefined, undefined, context());
+	assert.match(toolResultText(result), /^Started agent /);
+	const run = hc.callsOf("run")[0].params;
+	const argv = run.argv as string[];
+	const id = String(argv[argv.indexOf("--session-id") + 1]).slice("pi-".length);
+	assert.equal(hc.callsOf("send").length, 0);
+	const messages = parseInboxMessages(hc.docs.get(inboxDocName(id))?.value);
+	assert.equal(messages.length, 1);
+	const envelope = parseAgentEnvelope(messages[0].text);
+	assert.equal(envelope?.from, "t4m");
+	assert.equal(envelope?.type, "ask");
+	assert.equal(envelope?.body, "do the thing");
+});
+
+test("session_start subscribes to the inbox doc, advertises the label and drains pending messages", async () => {
+	const hc = new FakeHc({ events: true, docs: true });
+	const oldText = formatAgentEnvelope({ from: "aaaa", name: "asker", type: "ask", body: "queued" });
+	hc.docs.set("am.cccc", { value: [{ id: "m0", text: oldText }], version: 1 });
+	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush();
+
+	assert.ok(hc.watchers.some((watcher) => watcher.params.docs?.includes("am.cccc")));
+	assert.deepEqual(hc.callsOf("label")[0]?.params, {
+		terminal: "t4m",
+		labels: { "pi.agent.inbox": "doc1" },
+	});
+	assert.equal(pi.messages.length, 1);
+	assert.equal(String(pi.messages[0].message.content), oldText);
+	assert.deepEqual(pi.messages[0].options, { deliverAs: "steer", triggerTurn: true });
+	assert.deepEqual(hc.docs.get("am.cccc"), { value: null, version: 2 });
+
+	// 消息投进上下文后才记 ask 账，收工前会催回信。
+	const boundary = (await pi.emit("agent_before_settle", settleBoundary(), context())) as {
+		entries: { content: string }[];
+		continue?: boolean;
+	};
+	assert.equal(boundary.continue, true);
+	assert.match(boundary.entries[0].content, /asker \(aaaa\)/);
+});
+
+test("a live doc event delivers into pi without touching terminal input", async () => {
+	const hc = new FakeHc({ events: true, docs: true });
+	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush();
+
+	const text = formatAgentEnvelope({ from: "aaaa", name: "asker", type: "reply", body: "done" });
+	await hc.docSet!("am.cccc", [{ id: "m1", text }], 0);
+	await flush();
+
+	assert.equal(pi.messages.length, 1);
+	assert.equal(String(pi.messages[0].message.content), text);
+	assert.deepEqual(pi.messages[0].options, { deliverAs: "steer", triggerTurn: true });
+	assert.deepEqual(hc.docs.get("am.cccc"), { value: null, version: 2 });
+});
+
+test("an inbox drain that loses the CAS race retries and delivers each message once", async () => {
+	const hc = new FakeHc({ events: true, docs: true });
+	const textA = formatAgentEnvelope({ from: "aaaa", type: "ask", body: "A" });
+	const textB = formatAgentEnvelope({ from: "aaaa", type: "ask", body: "B" });
+	hc.docs.set("am.cccc", { value: [{ id: "m1", text: textA }], version: 1 });
+	const { pi } = await setup({ hc, env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" } });
+
+	const originalSet = hc.docSet!.bind(hc);
+	let raced = false;
+	hc.docSet = async (name, value, version) => {
+		if (!raced && name === "am.cccc" && value === null && version === 1) {
+			raced = true;
+			hc.docs.set(name, {
+				value: [
+					{ id: "m1", text: textA },
+					{ id: "m2", text: textB },
+				],
+				version: 2,
+			});
+			throw new HcError("conflict", "version conflict");
+		}
+		return originalSet(name, value, version);
+	};
+
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush(20);
+
+	assert.equal(raced, true);
+	assert.deepEqual(
+		pi.messages.map((entry) => parseAgentEnvelope(String(entry.message.content))?.body.trim()),
+		["A", "B"],
+	);
+	assert.deepEqual(hc.docs.get("am.cccc"), { value: null, version: 3 });
+});
+
+test("a lost inbox subscription reconnects and drains messages queued while offline", async () => {
+	const hc = new FakeHc({ events: true, docs: true });
+	const { pi } = await setup({
+		hc,
+		env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" },
+		inboxRetryMs: 10,
+	});
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush();
+
+	const first = hc.watchers.find((watcher) => watcher.params.docs?.includes("am.cccc"));
+	assert.ok(first);
+	first.closed = true;
+	first.onMessage({ kind: "lost", reason: "dropped" });
+
+	const text = formatAgentEnvelope({ from: "aaaa", type: "send", body: "while offline" });
+	await hc.docSet!("am.cccc", [{ id: "m1", text }], 0);
+	await flush(40);
+
+	const second = hc.watchers.filter((watcher) => watcher.params.docs?.includes("am.cccc")).at(-1);
+	assert.ok(second);
+	assert.notEqual(second, first);
+	assert.equal(second.closed, false);
+	assert.equal(pi.messages.length, 1);
+	assert.equal(String(pi.messages[0].message.content), text);
+	assert.deepEqual(hc.docs.get("am.cccc"), { value: null, version: 2 });
+});
+
+test("a new root session resubscribes to the new inbox doc", async () => {
+	const hc = new FakeHc({ events: true, docs: true });
+	hc.terminals = [terminal({ address: "t4m", labels: {}, title: "π - repo", cwd: "D:\\repo" })];
+	const { pi } = await setup({ hc });
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const first = hc.watchers.find((watcher) => watcher.params.docs?.includes("am.5e6f70"));
+	assert.ok(first);
+
+	await pi.emit(
+		"session_start",
+		{ type: "session_start", reason: "new" },
+		context({
+			sessionManager: {
+				getSessionName: () => undefined,
+				getSessionId: () => "0193a5c4-8f2b-7c3d-9e01-000000000001",
+			},
+		}),
+	);
+
+	assert.equal(first.closed, true);
+	const second = hc.watchers.find((watcher) => watcher.params.docs?.includes("am.000001"));
+	assert.ok(second);
+	assert.equal(second.closed, false);
 });
 
 test("agent messages render as a card, collapsed when long", async () => {

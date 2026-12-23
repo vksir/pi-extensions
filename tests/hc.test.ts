@@ -382,6 +382,34 @@ test("a core that rejects the framed parameter is retried with a plain hello", a
 	}
 });
 
+test("doc get/set map to the document RPCs", async () => {
+	const core = new FakeCore(false);
+	core.onCall = (call) => {
+		if (call.method === "doc.get") return call.reply({ value: { queued: 1 }, version: 3 });
+		if (call.method === "doc.set") return call.reply({ version: 4 });
+		call.reply({});
+	};
+	await core.start();
+	const hc = createHcClient(core.path);
+	try {
+		assert.deepEqual(await hc.docGet!("am.aaaa"), { value: { queued: 1 }, version: 3 });
+		assert.deepEqual(await hc.docSet!("am.aaaa", [{ id: "m1", text: "hi" }], 3), { version: 4 });
+		assert.deepEqual(
+			core.calls.map((call) => ({ method: call.method, params: call.params })),
+			[
+				{ method: "doc.get", params: { name: "am.aaaa" } },
+				{
+					method: "doc.set",
+					params: { name: "am.aaaa", value: [{ id: "m1", text: "hi" }], version: 3 },
+				},
+			],
+		);
+	} finally {
+		hc.close?.();
+		await core.stop();
+	}
+});
+
 test("closing the client notifies subscribers and the next call reconnects", async () => {
 	const core = new FakeCore(true);
 	core.terminals = [terminal("t1")];
