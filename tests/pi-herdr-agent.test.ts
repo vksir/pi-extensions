@@ -2551,7 +2551,7 @@ async function createGroup(pi: FakePi, args: Record<string, unknown> = {}): Prom
 	return groupIdOfResult(result);
 }
 
-async function addMember(pi: FakePi, group: string, id: string, role?: string): Promise<void> {
+async function addMember(pi: FakePi, group: string, id: string, role?: string): Promise<string> {
 	const result = await groupTool(pi).execute(
 		"call",
 		{ action: "add", group, id, ...(role ? { role } : {}) },
@@ -2559,7 +2559,9 @@ async function addMember(pi: FakePi, group: string, id: string, role?: string): 
 		undefined,
 		context(),
 	);
-	assert.match(toolResultText(result), new RegExp(`^Added ${id} `));
+	const text = toolResultText(result);
+	assert.match(text, new RegExp(`^Added ${id} `));
+	return text;
 }
 
 function groupMessages(pi: FakePi, type: string): { content: string; details: any }[] {
@@ -2644,8 +2646,12 @@ test("group_ops create is empty, first added member becomes owner, owner action 
 	const listedEmpty = await group.execute("call", { action: "list" }, undefined, undefined, context());
 	assert.equal(toolResultText(listedEmpty), `${gid} — owner none · 0 members · 0 messages`);
 
-	// 第一个进群的人成为群主。
-	await addMember(pi, gid, "aaaa", "负责实现\n注意并发安全");
+	// 第一个进群的人成为群主，返回必须明确提示已成为群主。
+	const firstAddText = await addMember(pi, gid, "aaaa", "负责实现\n注意并发安全");
+	assert.match(
+		firstAddText,
+		new RegExp(`^Added aaaa \\(kid\\) to group ${gid}\\. aaaa is now the group owner\\.$`),
+	);
 	const afterFirstAdd = hc.docs.get(groupDocName(gid))?.value as any;
 	assert.equal(afterFirstAdd.owner, "aaaa");
 	assert.equal(afterFirstAdd.members[0].role, "负责实现\n注意并发安全");
@@ -2675,6 +2681,11 @@ test("group_ops create is empty, first added member becomes owner, owner action 
 	assert.ok(firstManagement.content.includes("负责实现"));
 	assert.ok(!firstManagement.content.includes("方案评审"));
 	assert.equal(firstManagement.details.you.id, "5e6f70");
+	// 进群只注入管理信息，不触发轮次。
+	const managementEntry = pi.messages
+		.filter((entry) => entry.message.customType === GROUP_MANAGEMENT)
+		.at(-1);
+	assert.deepEqual(managementEntry?.options, { deliverAs: "steer", triggerTurn: false });
 
 	await addMember(pi, gid, "bbbb", "负责风险审查");
 	await flush();

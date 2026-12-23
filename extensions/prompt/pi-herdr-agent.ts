@@ -168,6 +168,10 @@ export const piHerdrAgentPrompt = {
 		/** 每次调用。`group_ops add` 成功。 */
 		groupAdded: (id: string, name: string, group: string) => `Added ${id} (${name}) to group ${group}.`,
 
+		/** 每次调用。`group_ops add` 加入空群的第一个成员：自动成为群主，必须明确告知。 */
+		groupAddedOwner: (id: string, name: string, group: string) =>
+			`Added ${id} (${name}) to group ${group}. ${id} is now the group owner.`,
+
 		/** 每次调用。`group_ops remove` 成功。 */
 		groupRemoved: (id: string, group: string) => `Removed ${id} from group ${group}.`,
 

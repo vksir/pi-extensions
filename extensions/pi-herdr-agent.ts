@@ -2443,6 +2443,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 							const { group } = await readGroup(hc, typed.group);
 							if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "add", typed.group);
 							if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(typed.group), "add", typed.group);
+							const becomesOwner = !group.owner;
 							if (group.members.some((member) => member.id === typed.id)) {
 								return fail(piHerdrAgentPrompt.results.errors.alreadyMember(typed.group, typed.id), "add", typed.id);
 							}
@@ -2465,7 +2466,11 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 							if (updated.owner === typed.id) await updateGroupIndexOwner(typed.group, updated.owner);
 							await broadcastGroupSync(updated);
 							void syncGroupWatches();
-							return ok(piHerdrAgentPrompt.results.groupAdded(typed.id, target.name, typed.group), {
+							const resultText =
+								becomesOwner && updated.owner === typed.id
+									? piHerdrAgentPrompt.results.groupAddedOwner(typed.id, target.name, typed.group)
+									: piHerdrAgentPrompt.results.groupAdded(typed.id, target.name, typed.group);
+							return ok(resultText, {
 								action: "add",
 								id: typed.id,
 								group: typed.group,
