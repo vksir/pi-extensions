@@ -25,11 +25,11 @@
 | `lib/tui/bg-info.ts` | `/bg` 与 `/bg show` 的后台任务卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/extension-setting.ts` | `/extension-setting` 的设置面板（编辑器位置的 dialog，仿内置 `/settings`；`ctx.ui.custom`） |
 | `lib/tui/note.ts` | transcript 里的单行备注（entry 渲染器） |
-| `lib/tui/group-message.ts` | 群聊未读消息卡片（`pi.sendMessage` + `registerMessageRenderer`） |
-| `lib/tui/group-management.ts` | 群管理信息卡片（完整成员表与 role） |
+| `lib/tui/group-message.ts` | 群聊未读消息卡片（`#seq 发送方 → @目标` 方向 + owner） |
+| `lib/tui/group-management.ts` | 群管理信息卡片（变更动作列表 + 完整成员表/role + owner） |
 | `lib/tui/group-notice.ts` | 群通知卡片（被移除 / 群解散 / 全员停止） |
-| `lib/tui/group-ops.ts` | `group_ops` 工具调用行（`renderCall`） |
-| `lib/tui/group-command.ts` | `/group list` / `show` / `history` / `export` 输出卡片（entry 渲染器） |
+| `lib/tui/group-ops.ts` | `group_ops` 工具调用行与结果行（群名解析、send 成功结果隐藏） |
+| `lib/tui/group-command.ts` | `/group [list]` / `show` / `history` / `export` 树卡片输出（分段着色 + 右侧对齐） |
 
 扩展文件（`extensions/pi-*.ts`）只做三件事：**注册渲染器、收集数据、把数据交给 tui 模块**。扩展文件里不应该出现 `new Box(`、`new Text(`、`truncateToWidth(`、`visibleWidth(`；出现了就说明该搬进 `lib/tui/`。
 

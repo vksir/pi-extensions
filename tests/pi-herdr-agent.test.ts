@@ -41,11 +41,14 @@ import {
 	type AgentRow,
 } from "../extensions/pi-herdr-agent.ts";
 import { type TreeLine } from "../extensions/lib/tui/agent-tree.ts";
-import { GROUP_MANAGEMENT } from "../extensions/lib/tui/group-management.ts";
+import { GROUP_MANAGEMENT, groupManagementRenderer } from "../extensions/lib/tui/group-management.ts";
+import { groupMessageRenderer } from "../extensions/lib/tui/group-message.ts";
+import { createAgentLaunchRenderers } from "../extensions/lib/tui/agent-launch.ts";
+import { createGroupOpsRenderCall, groupOpsResultRenderer } from "../extensions/lib/tui/group-ops.ts";
 import { agentLabel, meaningfulAgentName } from "../extensions/lib/tui/names.ts";
 import { GROUP_MESSAGE } from "../extensions/lib/tui/group-message.ts";
 import { GROUP_NOTICE } from "../extensions/lib/tui/group-notice.ts";
-import { GROUP_COMMAND_ENTRY } from "../extensions/lib/tui/group-command.ts";
+import { GROUP_COMMAND_ENTRY, groupCommandEntryRenderer } from "../extensions/lib/tui/group-command.ts";
 import { HcError, type HcClient, type HcLabelParams, type HcRunParams, type HcRunResult, type HcSendParams, type HcSendResult, type HcSubscribeParams, type HcSubscription, type HcTerminal, type HcWaitParams, type HcWaitResult, type HcWatchMessage } from "../extensions/lib/hc.ts";
 
 // ─── 测试替身 ───
@@ -2901,20 +2904,30 @@ test("group history keeps newest messages, archives complete old ones, and expor
 		const data = pi.entries.at(-1)?.data as { lines?: { text: string }[] } | undefined;
 		return (data?.lines ?? []).map((line) => line.text).join("\n");
 	};
+	// `/group` 无参数默认等价 /group list。
+	await handler("", context());
+	assert.ok(entryText().includes("长历史"));
+	assert.ok(entryText().includes("群列表"));
 	await handler("list", context());
 	assert.ok(entryText().includes("长历史"));
 	await handler(`show ${gid}`, context());
 	assert.ok(entryText().includes("长历史"));
+	assert.ok(entryText().includes("owner"));
 	await handler(`history ${gid} 2`, context());
-	assert.ok(entryText().includes("MSG-4-"));
-	assert.ok(entryText().includes(doc.archive.path));
+	const histData = pi.entries.at(-1)?.data as { lines?: { text: string }[] } | undefined;
+	const histText = (histData?.lines ?? []).map((line) => line.text).join("\n");
+	assert.ok(histText.includes("MSG-4-"));
+	assert.ok(histText.includes(doc.archive.path));
+	assert.ok(/#4\s+.*→/.test(histText), histText);
 	await handler(`export ${gid}`, context());
 	const exportData = pi.entries.at(-1)?.data as { lines?: { text: string }[] } | undefined;
-	const exportLine = exportData?.lines?.find((line) => line.text.includes(".log"))?.text ?? "";
-	const actualPath = exportLine.slice(exportLine.indexOf(": ") + 2);
-	assert.ok(actualPath.length > 0, JSON.stringify(exportData));
-	assert.ok(statSync(actualPath).isFile());
+	const exportLine = exportData?.lines?.find((line) => line.text.includes(".md"))?.text ?? "";
+	const actualPath = exportLine.replace(/^文件\s+/, "").trim();
+	assert.ok(actualPath.endsWith(".md") && statSync(actualPath).isFile(), JSON.stringify(exportData));
 	const content = readFileSync(actualPath, "utf8");
+	assert.ok(content.startsWith("# "), content.slice(0, 200));
+	assert.ok(content.includes("### #"), content.slice(0, 400));
+	assert.ok(content.includes("→"), content.slice(0, 400));
 	assert.ok(content.includes("长历史"));
 	for (const body of bodies) assert.ok(content.includes(body));
 	// 模型可见的 show 不含群名。
@@ -3923,4 +3936,178 @@ test("idle notice flushes unread group history to the owner before the notice", 
 	const gp = hc.docs.get(memberStateDocName("5e6f70"))?.value as any;
 	assert.equal(gp.groups[gid].seenSeq, 1);
 	assert.ok(!rootMsgs.some((entry) => String(entry.message.content).includes("静默测试")));
+});
+
+
+test("group TUI call lines show group names and send result is hidden on success", () => {
+	const theme: any = {
+		fg: (_token: string, text: string) => text,
+		bg: (_token: string, text: string) => text,
+		bold: (text: string) => text,
+	};
+	const context: any = { expanded: false, keyHint: () => "ctrl+o to expand" };
+	const resolveGroupName = (id: string) => (id === "g12345" ? "方案评审" : undefined);
+	const sendCall = createGroupOpsRenderCall(resolveGroupName)(
+		{ action: "send", group: "g12345", message: "hello", mentions: ["aaaa"] },
+		theme,
+		context,
+	)
+		.render(120)
+		.map((line) => line.trim());
+	assert.ok(sendCall[0]!.includes("group_ops send 方案评审 (g12345) @aaaa"), sendCall[0]);
+	assert.ok(sendCall.some((line) => line === "hello"));
+	const addCall = createGroupOpsRenderCall(resolveGroupName)(
+		{ action: "add", group: "g12345", id: "aaaa" },
+		theme,
+		context,
+	)
+		.render(120)
+		.map((line) => line.trim());
+	assert.equal(addCall[0], "group_ops add 方案评审 (g12345) aaaa");
+	const unknownCall = createGroupOpsRenderCall(resolveGroupName)(
+		{ action: "send", group: "gzzzzz", message: "hello" },
+		theme,
+		context,
+	)
+		.render(120)
+		.map((line) => line.trim());
+	assert.equal(unknownCall[0], "group_ops send gzzzzz");
+
+	const agentRenderers = createAgentLaunchRenderers(() => undefined, resolveGroupName);
+	const launchLines = agentRenderers
+		.renderCall!({ name: "alice", group: "g12345", role: "主持" }, theme, context)
+		.render(120)
+		.map((line) => line.trim());
+	assert.ok(launchLines[0]!.includes("agent alice in 方案评审 (g12345)"), launchLines[0]);
+	assert.ok(launchLines.some((line) => line === "主持"));
+
+	const hidden = groupOpsResultRenderer(
+		{ content: [{ type: "text", text: "Sent to group g12345. Triggered aaaa." }], details: { action: "send", group: "g12345" } } as any,
+		{ expanded: false } as any,
+		theme as any,
+		{ isError: false } as any,
+	);
+	assert.equal(hidden.render(80).filter((line) => line.trim()).length, 0);
+	const errorLine = groupOpsResultRenderer(
+		{ content: [{ type: "text", text: "Error: bad" }], details: { action: "send", error: "bad" } } as any,
+		{ expanded: false } as any,
+		theme as any,
+		{ isError: true } as any,
+	).render(80).join("\n");
+	assert.ok(errorLine.includes("Error: bad"));
+	const otherLine = groupOpsResultRenderer(
+		{ content: [{ type: "text", text: "Added aaaa to group g12345." }], details: { action: "add" } } as any,
+		{ expanded: false } as any,
+		theme as any,
+		{ isError: false } as any,
+	).render(80).join("\n");
+	assert.ok(otherLine.includes("Added aaaa to group g12345."));
+});
+
+test("group message TUI shows seq first, direction sender -> mention targets, and owner badge", () => {
+	const theme: any = {
+		fg: (_token: string, text: string) => text,
+		bg: (_token: string, text: string) => text,
+		bold: (text: string) => text,
+	};
+	const card = groupMessageRenderer(
+		{
+			customType: GROUP_MESSAGE,
+			content: "<group_messages>xml</group_messages>",
+			display: true,
+			details: {
+				groupId: "g12345",
+				groupName: "方案评审",
+				owner: "aaaa",
+				members: [
+					{ id: "aaaa", name: "alice" },
+					{ id: "bbbb", name: "bob" },
+				],
+				messages: [
+					{ seq: 2, from: "aaaa", name: "alice", at: 0, body: "先做接口", mentions: ["bbbb"] },
+					{ seq: 3, from: "bbbb", name: "bob", at: 0, body: "同意", mentions: [] },
+				],
+			},
+		} as any,
+		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
+		theme as any,
+	)!;
+	const lines = card.render(120).map((line) => line.trim());
+	assert.ok(lines.some((line) => line.includes("group_message") && line.includes("方案评审 (g12345)")), lines.join("\n"));
+	assert.ok(lines.includes("#2  alice (aaaa) · owner → @bob (bbbb)"), lines.join("\n"));
+	assert.ok(lines.includes("#3  bob (bbbb) → (no mention)"), lines.join("\n"));
+	assert.ok(!lines.some((line) => line.includes("<group_message")), lines.join("\n"));
+
+	const management = groupManagementRenderer(
+		{
+			customType: GROUP_MANAGEMENT,
+			content: "<group_management/>",
+			display: true,
+			details: {
+				groupId: "g12345",
+				groupName: "方案评审",
+				owner: "aaaa",
+				you: { id: "aaaa", name: "alice", role: "主持" },
+				members: [
+					{ id: "aaaa", name: "alice", role: "主持" },
+					{ id: "bbbb", name: "bob", role: "实现" },
+				],
+				changes: [],
+			},
+		} as any,
+		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
+		theme as any,
+	)!;
+	const ml = management.render(120).map((line) => line.trim());
+	assert.ok(ml.some((line) => line.includes("you: alice (aaaa) · owner")), ml.join("\n"));
+	assert.ok(ml.some((line) => line.includes("- alice (aaaa) · owner")), ml.join("\n"));
+});
+
+
+test("/group command entry renders tree-like rows and message direction segments", () => {
+	const theme: any = {
+		fg: (_token: string, text: string) => text,
+		bold: (text: string) => text,
+		bg: (_token: string, text: string) => text,
+	};
+	const entry = {
+		customType: GROUP_COMMAND_ENTRY,
+		data: {
+			lines: [
+				{ text: "群列表 · 1 个", tone: "accent" },
+				{ text: "" },
+				{
+					text: "▌ 方案评审 · g1a2b3  owner alice (aaaa) · 2 人 · 12 条",
+					segments: [
+						{ text: "▌ ", tone: "borderAccent" },
+						{ text: "方案评审", tone: "text", bold: true },
+						{ text: " · g1a2b3", tone: "muted" },
+					],
+					right: [
+						{ text: "owner ", tone: "dim" },
+						{ text: "alice (aaaa)", tone: "text", bold: true },
+						{ text: " · 2 人 · 12 条", tone: "muted" },
+					],
+				},
+				{
+					text: "#3  alice (aaaa) · owner → @bob (bbbb)",
+					segments: [
+						{ text: "#3", tone: "accent", bold: true },
+						{ text: "  " },
+						{ text: "alice (aaaa)", tone: "text", bold: true },
+						{ text: " · owner", tone: "accent", bold: true },
+						{ text: " → ", tone: "accent", bold: true },
+						{ text: "@bob (bbbb)", tone: "text", bold: true },
+					],
+				},
+			],
+		},
+	};
+	const box = groupCommandEntryRenderer(entry as any, {} as any, theme)!;
+	const rendered = box.render(80);
+	assert.ok(rendered.every((line) => line.length <= 80));
+	const joined = rendered.join("\n");
+	assert.ok(joined.includes("▌ 方案评审 · g1a2b3"));
+	assert.ok(joined.includes("owner alice (aaaa) · 2 人 · 12 条"));
+	assert.ok(joined.includes("#3  alice (aaaa) · owner → @bob (bbbb)"));
 });

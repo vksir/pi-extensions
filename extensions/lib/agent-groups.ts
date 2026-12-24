@@ -16,6 +16,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeF
 import { dirname, join } from "node:path";
 import { piHerdrAgentPrompt } from "../prompt/pi-herdr-agent.ts";
 import { HcError, type HcClient } from "./hc.ts";
+import { agentLabel } from "./tui/names.ts";
 
 // ─── 常量 ───
 
@@ -135,6 +136,10 @@ export interface GroupChatDetails {
 	groupId: string;
 	/** 群名只给 TUI 展示，不进入模型可见文案。 */
 	groupName?: string;
+	/** 群主 id，供 TUI 在消息上标记 owner；不进入模型可见文案。 */
+	owner?: string;
+	/** 成员表，供 TUI 把 mention id 解析成 `name (id)`；不进入模型可见文案。 */
+	members?: GroupMember[];
 	messages: GroupMessage[];
 	truncated?: { count: number; path: string };
 }
@@ -629,7 +634,7 @@ export function removeArchiveFile(path: string): void {
 	}
 }
 
-/** 导出群完整历史（归档 + 保留窗口，按 seq 去重排序）到临时目录；返回文件路径。 */
+/** 导出群完整历史（归档 + 保留窗口，按 seq 去重排序）为 Markdown 文档到临时目录；返回文件路径。 */
 export function exportGroupHistory(options: {
 	group: GroupDoc;
 	tempDir: string;
@@ -641,16 +646,43 @@ export function exportGroupHistory(options: {
 	for (const message of readArchivedMessages(archivePath)) merged.set(message.seq, message);
 	for (const message of group.messages) merged.set(message.seq, message);
 	const ordered = [...merged.values()].sort((left, right) => left.seq - right.seq);
-	const lines = [`group ${group.id}${group.name ? ` (${group.name})` : ""}`];
-	for (const message of ordered) {
-		const who = message.name ? `${message.from} (${message.name})` : message.from;
-		lines.push("", `--- seq ${message.seq} | ${who} | ${new Date(message.at).toISOString()} ---`);
-		lines.push(message.body);
-	}
 	const stamp = options.timestamp ?? Date.now();
-	const path = join(tempDir, `pi-herdr-agent-${group.id}-${stamp}.log`);
+	const nameById = new Map(group.members.map((member) => [member.id, member.name]));
+	const ownerMember = group.members.find((member) => member.id === group.owner);
+	const lines: string[] = [
+		`# ${group.name ? `${group.name} · ` : ""}群聊记录（${group.id}）`,
+		"",
+		`- 群 id：\`${group.id}\``,
+		`- 群主：${group.owner ? agentLabel(group.owner, ownerMember?.name) : "未指定"}`,
+		`- 成员：${group.members.length} 人`,
+		`- 消息：${group.head} 条（归档 ${group.archive?.count ?? 0} 条，保留 ${group.messages.length} 条）`,
+		`- 导出时间：${new Date(stamp).toLocaleString()}`,
+	];
+	if (group.archive) {
+		lines.push(`- 归档文件：\`${group.archive.path}\`（through ${group.archive.through}）`);
+	}
+	lines.push("", "---", "");
+	if (ordered.length === 0) {
+		lines.push("（暂无消息）");
+	}
+	for (const message of ordered) {
+		const sender = `${agentLabel(message.from, message.name)}${message.from === group.owner ? " · owner" : ""}`;
+		const targets =
+			message.mentions.length > 0
+				? message.mentions.map((id) => `@${agentLabel(id, nameById.get(id))}`).join(", ")
+				: "无提及";
+		lines.push(`### #${message.seq} · ${sender} → ${targets}`, "");
+		lines.push(`*${new Date(message.at).toISOString()}*`, "");
+		if (message.body) {
+			for (const bodyLine of message.body.split("\n")) lines.push(`> ${bodyLine}`);
+		} else {
+			lines.push(">");
+		}
+		lines.push("");
+	}
+	const path = join(tempDir, `pi-herdr-agent-${group.id}-${stamp}.md`);
 	mkdirSync(tempDir, { recursive: true });
-	writeFileSync(path, `${lines.join("\n")}\n`, "utf8");
+	writeFileSync(path, `${lines.join("\n").trimEnd()}\n`, "utf8");
 	return path;
 }
 
@@ -770,6 +802,8 @@ export function buildGroupChat(group: GroupDoc, seenSeq: number, selfId: string)
 		details: {
 			groupId: group.id,
 			...(group.name ? { groupName: group.name } : {}),
+			...(group.owner ? { owner: group.owner } : {}),
+			members: group.members.map((member) => ({ ...member })),
 			messages: unread,
 			...(truncated ? { truncated } : {}),
 		},

@@ -334,9 +334,9 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 群聊（同一 hc core 内）：
 
 - 群数据走 hc 文档：群 `gr.<gid>`、群索引 `gr.index`、成员状态 `gp.<agentId>`；群消息触发、管理信息更新和群通知复用 `am.<agentId>` 收件箱。被 mention 的成员只收到自己游标之后的未读增量；管理信息（群 id、群主、自己的身份、完整成员表/role，以及上次版本之后的全部变更动作）在成员表/群主变更时直接注入上下文，不折叠、不归档；同一回合或合并窗口内的多次变更会合成一张卡片并列出所有变更。模型可见的群消息、管理信息与群工具返回一律只用 agent id 和 role，不包含 agent 名称或群名（`gr.changes`/TUI 详情保留名称供人看）。
-- 群主必须是群成员；`group_ops create` 默认 `join:true`，建群者自动入群并成为群主；可传 `join:false` 保持群外，用 `owner` 指定群主、`members` 指定初始成员；未指定群主时第一个成员默认成为群主，可用 `group_ops owner` 更换。建群时可通过 `agent { group, role }` 直接启动群成员，成员初始为 idle（不跑初始 prompt），管理信息在首次被 mention 前已注入会话。群消息可用 `group_ops send` 的 `mentions` 显式触发，也可继续用 `agent_ops send` 配合正文 `@id` / `@name`。群主终止（`session_shutdown(quit)` 或根 agent 切会话导致 id 变化）自动删除群；成员终止自动退群；成员在群期间不参与空闲销毁；仍在成员表但无 live 终端的成员被 mention 时按 `pi-<id>` 自动 resume。所有成员停止且没有待处理 `@` 时给群主发一条群通知；通知触发群主轮次前会先把群主游标之后的未读群历史静默注入上下文（历史卡片在前，通知在后）。
+- 群主必须是群成员；`group_ops create` 默认 `join:true`，建群者自动入群并成为群主；可传 `join:false` 保持群外，用 `owner` 指定群主、`members` 指定初始成员；未指定群主时第一个成员默认成为群主，可用 `group_ops owner` 更换。建群时可通过 `agent { group, role }` 直接启动群成员，成员初始为 idle（不跑初始 prompt），管理信息在首次被 mention 前已注入会话。群消息可用 `group_ops send` 的 `mentions` 显式触发，也可继续用 `agent_ops send` 配合正文 `@id` / `@name`。TUI 里 `group_ops`/`agent` 调用行显示 `群名 (gid)`；`group_ops send` 成功结果行不再重复显示（调用行已有 mentions 与正文，错误仍显示）；`group_message` 每条消息按 `#seq 发送方 [· owner] → @mention 目标` 显示。群主终止（`session_shutdown(quit)` 或根 agent 切会话导致 id 变化）自动删除群；成员终止自动退群；成员在群期间不参与空闲销毁；仍在成员表但无 live 终端的成员被 mention 时按 `pi-<id>` 自动 resume。所有成员停止且没有待处理 `@` 时给群主发一条群通知；通知触发群主轮次前会先把群主游标之后的未读群历史静默注入上下文（历史卡片在前，通知在后）。
 - 群历史保留窗口按字节上限控制（默认 50 KiB，对齐 bash 的 50 KB）；超限时从最旧端整条消息移入 `~/.pi/agent/pi-herdr-agent/groups/<gid>.log`，绝不在消息中间截断；被触发成员看到截断提示和归档路径。群名只存文档/索引供人工查看，不进入模型可见文案；TUI 的群消息/管理/通知卡片显示群名与有意义的成员名称，默认名称（`π - ...`、`(root)`、与 id 相同）不显示。
-- 人工入口：`/group list`、`/group show <gid>`、`/group history <gid> [n]`、`/group export <gid>`（导出归档 + 保留窗口到系统 Temp 目录）。不提供用户侧建群/成员管理命令。
+- 人工入口：`/group`（无参数等同 `/group list`）、`/group show <gid>`、`/group history <gid> [n]`、`/group export <gid>`（导出归档 + 保留窗口为 Markdown `.md` 到系统 Temp 目录）。`/group` 输出参考 `/agent list` 的树卡片：列表右侧对齐 owner/人数/消息数，`show` 用 `▌`/`├─`/`└─` 展示 owner 与成员 role，`history`/`export` 每条消息以 `#seq 发送方 [· owner] → @mention 目标` 明确方向。不提供用户侧建群/成员管理命令。
 
 `settings.json` 配置（改后 `/reload` 生效）：
 

@@ -10,7 +10,7 @@
  *   … (2 more lines, ctrl+o to expand)
  *   reviewer (7f3a) · started
  *
- *   agent alice in g1a2b3
+ *   agent alice in 方案评审 (g1a2b3)
  *   debate host
  *   alice (7f3a) · started
  *
@@ -26,7 +26,7 @@
 import type { AgentToolResult, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { previewArg } from "./agent-ops.ts";
-import { agentLabel } from "./names.ts";
+import { agentLabel, groupLabel } from "./names.ts";
 
 export interface AgentLaunchArgs {
 	prompt?: string;
@@ -48,16 +48,22 @@ function resultText(result: AgentToolResult<unknown>): string {
 	return block && block.type === "text" ? block.text : "";
 }
 
-/** 生成 `agent` 工具的 renderCall / renderResult；`resolveName` 用来把 resume 的 id 补成 `name (id)`。 */
+/**
+ * 生成 `agent` 工具的 renderCall / renderResult；`resolveName` 把 resume 的 id 补成 `name (id)`，
+ * `resolveGroupName` 把群成员启动行的群 id 补成群名 `群名 (gid)`。
+ */
 export function createAgentLaunchRenderers(
 	resolveName: (id: string) => string | undefined,
+	resolveGroupName: (id: string) => string | undefined = () => undefined,
 ): Pick<ToolRenderers, "renderCall" | "renderResult"> {
 	const renderCall: NonNullable<ToolRenderers["renderCall"]> = (raw, theme, context) => {
 		const args = raw as AgentLaunchArgs;
 		const tool = theme.fg("toolTitle", theme.bold("agent"));
 		const verb = args.resume ? `${tool} ${theme.fg("muted", "resume")}` : tool;
 		const target = args.resume ? agentLabel(args.resume, resolveName(args.resume)) : args.name;
-		const group = args.group ? ` ${theme.fg("muted", `in ${args.group}`)}` : "";
+		const group = args.group
+			? ` ${theme.fg("muted", `in ${groupLabel(args.group, resolveGroupName(args.group))}`)}`
+			: "";
 		const head = target ? `${verb} ${theme.fg("muted", target)}${group}` : `${verb}${group}`;
 		const preview = args.prompt ?? (args.group ? args.role : undefined);
 		if (!preview) return new Text(head, 0, 0);

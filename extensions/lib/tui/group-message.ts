@@ -5,14 +5,15 @@
  * 效果（折叠）：
  *
  *   group_message  ← 方案评审 (g1a2b3) · 2 new
- *     ← alice (aaaa) · #12
- *     先做接口拆分。
- *     ← bob (bbbb) · #13 · @alice
- *     同意，但要补并发保护。
+ *     #12  alice (aaaa) · owner → @bob (bbbb)
+ *       先做接口拆分。
+ *     #13  bob (bbbb) → @alice (aaaa)
+ *       同意，但要补并发保护。
  *   … 2 more lines · ctrl+o
  *
  * 展开：点击卡片或 ctrl+o 显示每条消息的来源、序号、mention 与完整正文。
- * 头行标签 `toolTitle` 加粗，群名/发送方 `agentLabel` 与正文 `muted`，序号/mention/截断提示 `dim`；
+ * 头行标签 `toolTitle` 加粗，群名/发送方 `agentLabel` 与正文 `muted`，owner 徽标 `accent`，
+ * 序号/mention/截断提示 `dim`；
  * 整块铺 `customMessageBg`。模型看到的仍是 XML，卡片只是 TUI 视图。
  */
 
@@ -55,10 +56,18 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 				theme.fg("dim", `  … ${details.truncated.count} earlier messages archived at ${details.truncated.path}`),
 			);
 		}
+		const nameById = new Map((details?.members ?? []).map((member) => [member.id, member.name]));
 		for (const item of messages) {
-			const mentions = item.mentions.length > 0 ? ` · @${item.mentions.join(", @")}` : "";
+			const owner = details?.owner && item.from === details.owner ? theme.fg("accent", " · owner") : "";
+			const targets =
+				item.mentions.length > 0
+					? theme.fg(
+							"muted",
+							item.mentions.map((id) => `@${agentLabel(id, nameById.get(id))}`).join(", "),
+						)
+					: theme.fg("dim", "(no mention)");
 			lines.push(
-				`${theme.fg("muted", `  ← ${agentLabel(item.from, item.name)}`)}${theme.fg("dim", ` · #${item.seq}${mentions}`)}`,
+				`  ${theme.fg("dim", `#${item.seq}`)}  ${theme.fg("muted", agentLabel(item.from, item.name))}${owner}${theme.fg("accent", " → ")}${targets}`,
 			);
 			for (const bodyLine of item.body ? item.body.split("\n") : []) {
 				lines.push(theme.fg("muted", `    ${bodyLine}`));

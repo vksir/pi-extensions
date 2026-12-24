@@ -140,13 +140,14 @@ import { NOTE_ENTRY, noteEntryRenderer, type NoteEntry } from "./lib/tui/note.ts
 import { GROUP_MESSAGE, groupMessageRenderer } from "./lib/tui/group-message.ts";
 import { GROUP_MANAGEMENT, groupManagementRenderer } from "./lib/tui/group-management.ts";
 import { GROUP_NOTICE, groupNoticeRenderer } from "./lib/tui/group-notice.ts";
-import { createGroupOpsRenderCall } from "./lib/tui/group-ops.ts";
+import { createGroupOpsRenderCall, groupOpsResultRenderer } from "./lib/tui/group-ops.ts";
 import { agentLabel, meaningfulAgentName } from "./lib/tui/names.ts";
 import {
 	GROUP_COMMAND_ENTRY,
 	groupCommandEntryRenderer,
 	type GroupCommandEntry,
 	type GroupCommandLine,
+	type GroupCommandSegment,
 } from "./lib/tui/group-command.ts";
 import {
 	createHcClient,
@@ -361,6 +362,12 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	 * 查不到就只显示 id（渲染是同步的，不能为了一行头部再去打一次 I/O）。
 	 */
 	const knownNames = new Map<string, string>();
+	const knownGroupNames = new Map<string, string>();
+	const rememberGroup = (group: GroupDoc | undefined): void => {
+		const name = group?.name?.trim();
+		if (group && name) knownGroupNames.set(group.id, name);
+	};
+	const resolveGroupName = (id: string): string | undefined => knownGroupNames.get(id);
 	const rememberNames = (terminals: readonly HcTerminal[]): void => {
 		for (const terminal of terminals) {
 			const id = agentIdOf(terminal);
@@ -1153,6 +1160,12 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		group.owner === myId ||
 		group.members.some((member) => member.id === myId);
 
+	const readGroupWithName = async (groupId: string) => {
+		const result = await readGroup(hc, groupId);
+		rememberGroup(result.group);
+		return result;
+	};
+
 	const updateGroupIndexOwner = async (groupId: string, owner: string | undefined): Promise<void> => {
 		await updateGroupIndex(hc, (index) => {
 			const entry = index.groups[groupId];
@@ -1235,7 +1248,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		clearGroupManagementTimer(groupId);
 		if (extensionClosed) return true;
 		try {
-			const { group } = await readGroup(hc, groupId);
+			const { group } = await readGroupWithName(groupId);
 			if (!group || !group.members.some((member) => member.id === myId)) {
 				groupManagementPending.delete(groupId);
 				await cleanupMyGroupState(groupId);
@@ -1397,7 +1410,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	const handleGroupSync = async (groupId: string): Promise<boolean> => {
 		try {
-			const { group } = await readGroup(hc, groupId);
+			const { group } = await readGroupWithName(groupId);
 			if (!group || !group.members.some((member) => member.id === myId)) {
 				await cleanupMyGroupState(groupId);
 				return true;
@@ -1420,7 +1433,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		try {
 			const flushed = await flushGroupManagement(groupId);
 			if (!flushed) return false;
-			const { group } = await readGroup(hc, groupId);
+			const { group } = await readGroupWithName(groupId);
 			if (!group || !group.members.some((member) => member.id === myId)) {
 				await cleanupMyGroupState(groupId);
 				return true;
@@ -1455,13 +1468,13 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	const handleGroupNotice = async (groupId: string, kind: GroupNoticeKind): Promise<boolean> => {
 		try {
 			if (kind === "removed" || kind === "disbanded") {
-				const { group } = await readGroup(hc, groupId).catch(() => ({ group: undefined, version: 0 }));
+				const { group } = await readGroupWithName(groupId).catch(() => ({ group: undefined, version: 0 }));
 				await cleanupMyGroupState(groupId);
 				sendGroupNoticeMessage(groupId, kind, { groupName: group?.name });
 				return true;
 			}
 			// 全员停止通知：把可选的未读历史和管理信息补进群主上下文，再给通知触发轮次。
-			const { group } = await readGroup(hc, groupId);
+			const { group } = await readGroupWithName(groupId);
 			let chatSent = false;
 			if (group && group.members.some((member) => member.id === myId)) {
 				if (!(await flushGroupManagement(groupId))) return false;
@@ -1524,7 +1537,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			const stale: string[] = [];
 			for (const [groupId, entry] of Object.entries(state.groups)) {
 				try {
-					const { group } = await readGroup(hc, groupId);
+					const { group } = await readGroupWithName(groupId);
 					if (!group || !group.members.some((member) => member.id === myId)) {
 						stale.push(groupId);
 						continue;
@@ -1556,7 +1569,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		ownerWatch: boolean,
 	): Promise<void> => {
 		try {
-			const { group } = await readGroup(hc, groupId);
+			const { group } = await readGroupWithName(groupId);
 			if (!group) return;
 			if (ownerWatch) {
 				if (group.owner !== targetId) return;
@@ -1651,7 +1664,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 						{ gid: string; targetId: string; ownerWatch: boolean; address: string }
 					>();
 					for (const groupId of [...myGroups.keys()]) {
-						const { group } = await readGroup(hc, groupId).catch(() => ({ group: undefined, version: 0 }));
+						const { group } = await readGroupWithName(groupId).catch(() => ({ group: undefined, version: 0 }));
 						if (!group) continue;
 						if (group.owner && group.owner !== myId) {
 							const address = liveById.get(group.owner);
@@ -1794,12 +1807,12 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					.map(([groupId]) => groupId),
 			);
 			for (const groupId of owned) {
-				const { group } = await readGroup(hc, groupId);
+				const { group } = await readGroupWithName(groupId);
 				if (group) await deleteGroupInternal(groupId, group, true);
 			}
 			for (const groupId of new Set([...myGroups.keys(), ...Object.keys(index.groups)])) {
 				if (owned.has(groupId)) continue;
-				const { group } = await readGroup(hc, groupId);
+				const { group } = await readGroupWithName(groupId);
 				if (!group) continue;
 				if (group.owner === myId) {
 					await deleteGroupInternal(groupId, group, true);
@@ -1838,7 +1851,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		if (extensionClosed || myGroups.size === 0) return;
 		for (const groupId of [...myGroups.keys()]) {
 			try {
-				const { group } = await readGroup(hc, groupId);
+				const { group } = await readGroupWithName(groupId);
 				if (!group || !group.members.some((member) => member.id === myId)) continue;
 				if (group.pendingMentions.length > 0 || group.head <= group.ownerNotifiedSeq) continue;
 				const terminals = await listTerminals();
@@ -2058,7 +2071,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// ─── 工具：agent ───
 
-	const agentLaunchRenderers = createAgentLaunchRenderers(resolveName);
+	const agentLaunchRenderers = createAgentLaunchRenderers(resolveName, resolveGroupName);
 	const agentOpsRenderCall = createAgentOpsRenderCall(resolveName);
 
 	const registerAgentTool = (): void => {
@@ -2111,7 +2124,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		const groupId = params.group?.trim() || undefined;
 		if (groupId) {
 			if ((params.prompt ?? "").trim()) return fail(piHerdrAgentPrompt.results.errors.promptWithGroup(), "start");
-			const { group } = await readGroup(hc, groupId);
+			const { group } = await readGroupWithName(groupId);
 			if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(groupId), "start", groupId);
 			if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(groupId), "start", groupId);
 		} else if (!params.prompt?.trim()) {
@@ -2156,7 +2169,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		}
 
 		const role = normalizeRoleInput(params.role);
-		const current = await readGroup(hc, groupId);
+		const current = await readGroupWithName(groupId);
 		if (!current.group || !canManageGroup(current.group)) {
 			await hc.kill(launched.address).catch(() => undefined);
 			const text = current.group
@@ -2167,7 +2180,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		const added = await addMemberToGroup(groupId, { id, name, ...(role ? { role } : {}) });
 		if (!added) {
 			await hc.kill(launched.address).catch(() => undefined);
-			const after = await readGroup(hc, groupId);
+			const after = await readGroupWithName(groupId);
 			return fail(
 				after.group
 					? piHerdrAgentPrompt.results.errors.alreadyMember(groupId, id)
@@ -2542,7 +2555,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		explicitMentions: readonly string[] | undefined,
 		ctx: ExtensionContext,
 	) => {
-		const { group } = await readGroup(hc, groupId);
+		const { group } = await readGroupWithName(groupId);
 		if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(groupId), "send", groupId);
 		const selfMember = group.members.find((member) => member.id === myId);
 		if (!selfMember) return fail(piHerdrAgentPrompt.results.errors.notMember(groupId), "send", groupId);
@@ -2667,7 +2680,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	// ─── 工具：group_ops ───
 
 	const registerGroupTool = (): void => {
-		const renderCall = createGroupOpsRenderCall();
+		const renderCall = createGroupOpsRenderCall(resolveGroupName);
 		pi.registerTool({
 			name: "group_ops",
 			label: "Group ops",
@@ -2711,6 +2724,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				),
 			}),
 			renderCall,
+			renderResult: groupOpsResultRenderer,
 			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 				const typed = params as GroupOpsParams;
 				currentCtx = ctx;
@@ -2751,7 +2765,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 							for (let attempt = 0; attempt < 32; attempt++) {
 								const candidate = newGroupId(taken);
 								if (!candidate) break;
-								const existing = await readGroup(hc, candidate).catch(() => ({ group: undefined, version: 0 }));
+								const existing = await readGroupWithName(candidate).catch(() => ({ group: undefined, version: 0 }));
 								if (!existing.group) {
 									groupId = candidate;
 									break;
@@ -2785,6 +2799,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 								...(owner ? { owner } : {}),
 							};
 							await createGroupDoc(hc, group);
+							rememberGroup(group);
 							await updateGroupIndex(hc, (current) => {
 								current.groups[groupId!] = {
 									...(groupName ? { name: groupName } : {}),
@@ -2810,7 +2825,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 						case "add": {
 							if (!typed.group) return fail(piHerdrAgentPrompt.results.errors.groupRequired("add"), "add");
 							if (!typed.id) return fail(piHerdrAgentPrompt.results.errors.idRequired("add"), "add", typed.group);
-							const { group } = await readGroup(hc, typed.group);
+							const { group } = await readGroupWithName(typed.group);
 							if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "add", typed.group);
 							if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(typed.group), "add", typed.group);
 							if (group.members.some((member) => member.id === typed.id)) {
@@ -2844,7 +2859,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 						case "remove": {
 							if (!typed.group) return fail(piHerdrAgentPrompt.results.errors.groupRequired("remove"), "remove");
 							if (!typed.id) return fail(piHerdrAgentPrompt.results.errors.idRequired("remove"), "remove", typed.group);
-							const { group } = await readGroup(hc, typed.group);
+							const { group } = await readGroupWithName(typed.group);
 							if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "remove", typed.group);
 							if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(typed.group), "remove", typed.group);
 							if (typed.id === group.owner) {
@@ -2866,7 +2881,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 						case "role": {
 							if (!typed.group) return fail(piHerdrAgentPrompt.results.errors.groupRequired("role"), "role");
 							if (!typed.id) return fail(piHerdrAgentPrompt.results.errors.idRequired("role"), "role", typed.group);
-							const { group } = await readGroup(hc, typed.group);
+							const { group } = await readGroupWithName(typed.group);
 							if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "role", typed.group);
 							if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(typed.group), "role", typed.group);
 							if (!group.members.some((member) => member.id === typed.id)) {
@@ -2901,7 +2916,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 						case "owner": {
 							if (!typed.group) return fail(piHerdrAgentPrompt.results.errors.groupRequired("owner"), "owner");
 							if (!typed.id) return fail(piHerdrAgentPrompt.results.errors.idRequired("owner"), "owner", typed.group);
-							const { group } = await readGroup(hc, typed.group);
+							const { group } = await readGroupWithName(typed.group);
 							if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "owner", typed.group);
 							if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(typed.group), "owner", typed.group);
 							if (!group.members.some((member) => member.id === typed.id)) {
@@ -2938,7 +2953,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 							const groups: GroupDoc[] = [];
 							for (const groupId of Object.keys(index.groups)) {
 								try {
-									const { group } = await readGroup(hc, groupId);
+									const { group } = await readGroupWithName(groupId);
 									if (!group) continue;
 									if (isGroupVisibleToMe(group)) groups.push(group);
 								} catch {
@@ -2963,7 +2978,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 						}
 						case "show": {
 							if (!typed.group) return fail(piHerdrAgentPrompt.results.errors.groupRequired("show"), "show");
-							const { group } = await readGroup(hc, typed.group);
+							const { group } = await readGroupWithName(typed.group);
 							if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "show", typed.group);
 							if (!isGroupVisibleToMe(group)) {
 								return fail(piHerdrAgentPrompt.results.errors.notMember(typed.group), "show", typed.group);
@@ -2972,7 +2987,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 						}
 						case "delete": {
 							if (!typed.group) return fail(piHerdrAgentPrompt.results.errors.groupRequired("delete"), "delete");
-							const { group } = await readGroup(hc, typed.group);
+							const { group } = await readGroupWithName(typed.group);
 							if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "delete", typed.group);
 							if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(typed.group), "delete", typed.group);
 							await deleteGroupInternal(typed.group, group, true);
@@ -3035,80 +3050,200 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		pi.appendEntry<GroupCommandEntry>(GROUP_COMMAND_ENTRY, { lines });
 	};
 
+	const groupSeg = (text: string, tone?: GroupCommandSegment["tone"], bold = false): GroupCommandSegment => ({
+		text,
+		...(tone ? { tone } : {}),
+		...(bold ? { bold: true } : {}),
+	});
+
+	const groupLine = (segments: GroupCommandSegment[]): GroupCommandLine => ({
+		text: segments.map((segment) => segment.text).join(""),
+		segments,
+	});
+
+	const groupRow = (left: GroupCommandSegment[], right: GroupCommandSegment[]): GroupCommandLine => ({
+		text: `${left.map((segment) => segment.text).join("")}  ${right.map((segment) => segment.text).join("")}`,
+		segments: left,
+		right,
+	});
+
+	const groupDisplayName = (group: GroupDoc | undefined, fallbackName?: string): string =>
+		group?.name?.trim() || fallbackName?.trim() || "(未命名)";
+
+	const groupOwnerText = (group: GroupDoc | undefined, ownerId: string | undefined): string => {
+		if (!ownerId) return "未指定";
+		const ownerMember = group?.members.find((member) => member.id === ownerId);
+		return agentLabel(ownerId, ownerMember?.name);
+	};
+
+	const groupTargetsText = (
+		mentions: readonly string[],
+		members: readonly { id: string; name?: string }[],
+	): string =>
+		mentions.length > 0
+			? mentions
+					.map((id) => `@${agentLabel(id, members.find((member) => member.id === id)?.name)}`)
+					.join(", ")
+			: "无提及";
+
 	const groupUsageLines = (): GroupCommandLine[] => [
-		{ text: "用法：/group list | /group show <gid> | /group history <gid> [n] | /group export <gid>", tone: "muted" },
+		{ text: "用法：/group [list] | /group show <gid> | /group history <gid> [n] | /group export <gid>", tone: "muted" },
 	];
 
 	const groupListHumanLines = async (): Promise<GroupCommandLine[]> => {
 		const { index } = await readGroupIndex(hc);
-		const groupIds = Object.keys(index.groups);
+		const groupIds = Object.keys(index.groups).sort();
 		if (groupIds.length === 0) return [{ text: "没有群。", tone: "muted" }];
-		const lines: GroupCommandLine[] = [{ text: "群列表", tone: "accent" }];
-		for (const groupId of groupIds.sort()) {
-			const { group } = await readGroup(hc, groupId);
-			const name = group?.name ?? index.groups[groupId]?.name;
-			const owner = group?.owner ?? index.groups[groupId]?.owner ?? "未指定";
-			const ownerName = group?.members.find((member) => member.id === owner)?.name;
-			const ownerLabel = owner === "未指定" ? owner : agentLabel(owner, ownerName);
+		const lines: GroupCommandLine[] = [
+			{ text: `群列表 · ${groupIds.length} 个`, tone: "accent" },
+			{ text: "" },
+		];
+		for (const groupId of groupIds) {
+			const { group } = await readGroupWithName(groupId);
+			const name = groupDisplayName(group, index.groups[groupId]?.name);
+			const owner = group?.owner ?? index.groups[groupId]?.owner;
+			const ownerLabel = groupOwnerText(group, owner);
 			const members = group?.members.length ?? 0;
 			const head = group?.head ?? 0;
-			lines.push({
-				text: `${groupId} · ${name ?? "(未命名)"} · owner ${ownerLabel} · ${members} 人 · ${head} 条消息`,
-				tone: "text",
-			});
+			lines.push(
+				groupRow(
+					[
+						groupSeg("▌ ", "borderAccent"),
+						groupSeg(name, "text", true),
+						groupSeg(` · ${groupId}`, "muted"),
+					],
+					[
+						groupSeg("owner ", "dim"),
+						groupSeg(ownerLabel, owner ? "text" : "muted", Boolean(owner)),
+						groupSeg(` · ${members} 人 · ${head} 条消息`, "muted"),
+					],
+				),
+			);
+		}
+		return lines;
+	};
+
+	const groupMemberRow = (
+		member: { id: string; name?: string; role?: string },
+		prefix: string,
+		isOwner: boolean,
+	): GroupCommandLine[] => {
+		const lines: GroupCommandLine[] = [
+			groupLine([
+				groupSeg(prefix, isOwner ? "borderAccent" : "borderMuted"),
+				groupSeg(agentLabel(member.id, member.name), "text", true),
+				...(isOwner ? [groupSeg(" · owner", "accent", true)] : []),
+				...(member.role && !member.role.includes("\n")
+					? [groupSeg(` — ${member.role}`, "muted")]
+					: []),
+			]),
+		];
+		if (member.role && member.role.includes("\n")) {
+			for (const roleLine of member.role.split("\n")) {
+				lines.push({ text: `${isOwner ? "    " : "    "}${roleLine}`, tone: "muted" });
+			}
 		}
 		return lines;
 	};
 
 	const groupShowHumanLines = (groupId: string, group: GroupDoc): GroupCommandLine[] => {
-		const ownerMember = group.members.find((member) => member.id === group.owner);
-		const ownerLabel = group.owner ? agentLabel(group.owner, ownerMember?.name) : "未指定";
+		const name = groupDisplayName(group);
 		const lines: GroupCommandLine[] = [
-			{ text: `群 ${group.id}${group.name ? ` · ${group.name}` : ""}`, tone: "accent" },
-			{ text: `owner: ${ownerLabel}`, tone: "muted" },
-			{ text: `消息数: ${group.head}`, tone: "muted" },
+			groupLine([
+				groupSeg("群 · ", "accent", true),
+				groupSeg(name, "text", true),
+				groupSeg(` · ${groupId}`, "muted"),
+			]),
+			{ text: "" },
+			groupLine([
+				groupSeg("群主  ", "dim"),
+				groupSeg(groupOwnerText(group, group.owner), group.owner ? "text" : "muted", Boolean(group.owner)),
+			]),
+			groupLine([
+				groupSeg("消息  ", "dim"),
+				groupSeg(`${group.head} 条`, "text"),
+				...(group.archive
+					? [
+							groupSeg(` · 归档 ${group.archive.count} 条（through ${group.archive.through}）`, "muted"),
+						]
+					: [groupSeg(" · 无归档", "muted")]),
+			]),
 		];
 		if (group.archive) {
-			lines.push({
-				text: `归档: ${group.archive.count} 条，through ${group.archive.through}，文件 ${group.archive.path}`,
-				tone: "muted",
-			});
-		} else {
-			lines.push({ text: "归档: 无", tone: "muted" });
+			lines.push(
+				groupLine([groupSeg("归档  ", "dim"), groupSeg(group.archive.path, "muted")]),
+			);
 		}
-		lines.push({ text: "成员:", tone: "muted" });
-		for (const member of group.members) {
-			lines.push({
-				text: `- ${agentLabel(member.id, member.name)}${member.role ? `：${member.role}` : ""}`,
-				tone: "text",
-			});
+		lines.push({ text: "" });
+		if (group.members.length === 0) {
+			lines.push({ text: "  （暂无成员）", tone: "muted" });
+			return lines;
 		}
+		const ownerMember = group.members.find((member) => member.id === group.owner);
+		const ordered = ownerMember
+			? [ownerMember, ...group.members.filter((member) => member.id !== ownerMember.id)]
+			: [...group.members];
+		ordered.forEach((member, index) => {
+			const isOwner = member.id === group.owner;
+			const prefix = isOwner ? "▌ " : index === ordered.length - 1 ? "└─ " : "├─ ";
+			lines.push(...groupMemberRow(member, prefix, isOwner));
+		});
 		return lines;
 	};
 
 	const groupHistoryHumanLines = (group: GroupDoc, limit: number): GroupCommandLine[] => {
+		const name = groupDisplayName(group);
+		const shown = group.messages.slice(-limit);
 		const lines: GroupCommandLine[] = [
-			{ text: `群 ${group.id}${group.name ? ` · ${group.name}` : ""} 最近 ${Math.min(limit, group.messages.length)} 条`, tone: "accent" },
+			groupLine([
+				groupSeg("群 · ", "accent", true),
+				groupSeg(name, "text", true),
+				groupSeg(` · ${group.id}`, "muted"),
+				groupSeg(` · 最近 ${shown.length} 条`, "muted"),
+			]),
 		];
 		if (group.archive) {
-			lines.push({
-				text: `更早的 ${group.archive.count} 条在归档文件: ${group.archive.path}`,
-				tone: "dim",
-			});
+			lines.push(
+				groupLine([
+					groupSeg("更早 ", "dim"),
+					groupSeg(`${group.archive.count} 条已归档：`, "dim"),
+					groupSeg(group.archive.path, "muted"),
+				]),
+			);
 		}
-		for (const message of group.messages.slice(-limit)) {
-			lines.push({
-				text: `#${message.seq} ${agentLabel(message.from, message.name)} @ ${new Date(message.at).toLocaleString()}`,
-				tone: "muted",
-			});
-			for (const bodyLine of message.body.split("\n")) lines.push({ text: bodyLine, tone: "text" });
+		lines.push({ text: "" });
+		if (shown.length === 0) {
+			lines.push({ text: "  （暂无消息）", tone: "muted" });
+			return lines;
 		}
+		for (const message of shown) {
+			const sender = agentLabel(message.from, message.name);
+			const targets = groupTargetsText(message.mentions, group.members);
+			lines.push(
+				groupLine([
+					groupSeg(`#${message.seq}`, "accent", true),
+					groupSeg("  "),
+					groupSeg(sender, "text", true),
+					...(message.from === group.owner ? [groupSeg(" · owner", "accent", true)] : []),
+					groupSeg(" → ", "accent", true),
+					groupSeg(targets, message.mentions.length > 0 ? "text" : "dim", message.mentions.length > 0),
+					groupSeg(`  ${new Date(message.at).toLocaleString()}`, "dim"),
+				]),
+			);
+			if (message.body) {
+				for (const bodyLine of message.body.split("\n")) {
+					lines.push({ text: `    ${bodyLine}`, tone: "text" });
+				}
+			}
+			lines.push({ text: "" });
+		}
+		if (lines.at(-1)?.text === "") lines.pop();
 		return lines;
 	};
 
 	const handleGroupCommand = async (rawArgs: string): Promise<void> => {
 		const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
-		const action = parts[0];
+		const action = parts[0] ?? "list";
 		const groupId = parts[1];
 		try {
 			if (action === "list") {
@@ -3120,7 +3255,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					appendGroupLines(groupUsageLines());
 					return;
 				}
-				const { group } = await readGroup(hc, groupId);
+				const { group } = await readGroupWithName(groupId);
 				if (!group) {
 					appendGroupLines([{ text: `✗ 找不到群 ${groupId}。`, tone: "error" }]);
 					return;
@@ -3136,7 +3271,23 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					return;
 				}
 				const path = exportGroupHistory({ group, tempDir: exportDir, timestamp: now() });
-				appendGroupLines([{ text: `已导出群 ${groupId} 的完整历史到: ${path}`, tone: "accent" }]);
+				appendGroupLines([
+					groupLine([
+						groupSeg("导出 · ", "accent", true),
+						groupSeg(groupDisplayName(group), "text", true),
+						groupSeg(` · ${groupId}`, "muted"),
+					]),
+					{ text: "" },
+					groupLine([groupSeg("文件  ", "dim"), groupSeg(path, "muted")]),
+					groupLine([groupSeg("格式  ", "dim"), groupSeg("Markdown（.md）", "muted")]),
+					groupLine([
+						groupSeg("范围  ", "dim"),
+						groupSeg(
+							`归档 ${group.archive?.count ?? 0} 条 + 保留 ${group.messages.length} 条`,
+							"muted",
+						),
+					]),
+				]);
 				return;
 			}
 			appendGroupLines(groupUsageLines());
@@ -3146,7 +3297,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	pi.registerCommand("group", {
-		description: "群聊：/group list | /group show <gid> | /group history <gid> [n] | /group export <gid>",
+		description: "群聊：/group [list] | /group show <gid> | /group history <gid> [n] | /group export <gid>",
 		getArgumentCompletions: (prefix) => {
 			const trimmed = prefix.trim();
 			if (trimmed.includes(" ")) return null;

@@ -11,7 +11,7 @@
  *     ★ owner set: bob (bbbb)
  *     you: alice (aaaa) — 主持
  *     members:
- *       - alice (aaaa) — 主持
+ *       - alice (aaaa) · owner — 主持
  *       - bob (bbbb) — 负责实现
  *   … 2 more lines · ctrl+o
  *
@@ -104,11 +104,19 @@ export const groupManagementRenderer: MessageRenderer<GroupManagementDetails> = 
 			}
 		}
 		if (details.you) {
-			pushRoleLines(lines, theme, `  you: ${agentLabel(details.you.id, details.you.name)}`, details.you.role, 6);
+			const ownerMark = details.you.id === details.owner ? " · owner" : "";
+			pushRoleLines(
+				lines,
+				theme,
+				`  you: ${agentLabel(details.you.id, details.you.name)}${ownerMark}`,
+				details.you.role,
+				6,
+			);
 		}
 		lines.push(theme.fg("muted", "  members:"));
 		for (const member of details.members) {
-			pushRoleLines(lines, theme, `    - ${agentLabel(member.id, member.name)}`, member.role, 8);
+			const ownerMark = member.id === details.owner ? " · owner" : "";
+			pushRoleLines(lines, theme, `    - ${agentLabel(member.id, member.name)}${ownerMark}`, member.role, 8);
 		}
 	} else {
 		const content = typeof message.content === "string" ? message.content : "";
