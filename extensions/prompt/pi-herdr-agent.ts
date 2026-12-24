@@ -25,17 +25,35 @@ function indent(text: string, spaces = 4): string[] {
 	return text.split("\n").map((line) => (line ? `${prefix}${line}` : line));
 }
 
-/** 单个成员元素；role 为空时自闭合。 */
+/** 单个成员元素；role 为空时自闭合。模型可见内容只保留 id 与 role，不带 agent 名称。 */
 function memberElement(
 	indentSpaces: number,
 	tag: "you" | "member",
-	member: { id: string; name?: string; role?: string },
+	member: { id: string; role?: string },
 ): string[] {
 	const pad = " ".repeat(indentSpaces);
-	const name = member.name ? ` name="${attr(member.name)}"` : "";
-	const open = `${pad}<${tag} id="${attr(member.id)}"${name}`;
+	const open = `${pad}<${tag} id="${attr(member.id)}"`;
 	if (!member.role) return [`${open}/>`];
-	return [open, ...indent(member.role, indentSpaces + 2).map((line) => `${line}`), `${pad}</${tag}>`];
+	return [open, ...indent(member.role, indentSpaces + 2), `${pad}</${tag}>`];
+}
+
+interface GroupChangeView {
+	action: string;
+	by?: string;
+	id?: string;
+	role?: string;
+	owner?: string;
+}
+
+/** 单条管理变更；带 role 的 action 把完整 role 原文放在元素正文里。 */
+function changeElement(change: GroupChangeView): string[] {
+	const attrs = [`action="${attr(change.action)}"`];
+	if (change.by) attrs.push(`by="${attr(change.by)}"`);
+	if (change.id) attrs.push(`id="${attr(change.id)}"`);
+	if (change.owner) attrs.push(`owner="${attr(change.owner)}"`);
+	const open = `    <change ${attrs.join(" ")}`;
+	if (!change.role) return [`${open}/>`];
+	return [open + ">", ...indent(change.role, 6), "    </change>"];
 }
 
 export const piHerdrAgentPrompt = {
@@ -154,12 +172,11 @@ export const piHerdrAgentPrompt = {
 		startedAgent: (id: string, name: string) => `Started agent ${id} as '${name}'.`,
 
 		/** 每次调用。`agent` 直接启动为群成员。 */
-		startedGroupMember: (id: string, name: string, group: string) =>
-			`Started agent ${id} as '${name}' in group ${group}.`,
+		startedGroupMember: (id: string, group: string) => `Started agent ${id} in group ${group}.`,
 
 		/** 每次调用。`agent` 直接启动为群成员并成为群主。 */
-		startedGroupMemberOwner: (id: string, name: string, group: string) =>
-			`Started agent ${id} as '${name}' in group ${group}. ${id} is now the group owner.`,
+		startedGroupMemberOwner: (id: string, group: string) =>
+			`Started agent ${id} in group ${group}. ${id} is now the group owner.`,
 
 		/** 每次调用。`agent` resume 成功。 */
 		resumedAgent: (id: string, name: string) => `Resumed agent ${id} as '${name}'.`,
@@ -183,11 +200,11 @@ export const piHerdrAgentPrompt = {
 		groupCreated: (id: string) => `Created group ${id}.`,
 
 		/** 每次调用。`group_ops add` 成功。 */
-		groupAdded: (id: string, name: string, group: string) => `Added ${id} (${name}) to group ${group}.`,
+		groupAdded: (id: string, group: string) => `Added ${id} to group ${group}.`,
 
 		/** 每次调用。`group_ops add` 加入空群的第一个成员：自动成为群主，必须明确告知。 */
-		groupAddedOwner: (id: string, name: string, group: string) =>
-			`Added ${id} (${name}) to group ${group}. ${id} is now the group owner.`,
+		groupAddedOwner: (id: string, group: string) =>
+			`Added ${id} to group ${group}. ${id} is now the group owner.`,
 
 		/** 每次调用。`group_ops remove` 成功。 */
 		groupRemoved: (id: string, group: string) => `Removed ${id} from group ${group}.`,
@@ -230,8 +247,7 @@ export const piHerdrAgentPrompt = {
 		groupShowMembersHead: () => "members:",
 
 		/** 每次调用。`group_ops show` 的成员行。 */
-		groupShowMember: (id: string, name: string, role?: string) =>
-			role ? `- ${id} (${name}): ${role}` : `- ${id} (${name})`,
+		groupShowMember: (id: string, role?: string) => (role ? `- ${id}: ${role}` : `- ${id}`),
 
 		errors: {
 			/** 每次调用。`agent` 缺少 prompt 且未指定 group。 */
@@ -328,8 +344,7 @@ export const piHerdrAgentPrompt = {
 				);
 			}
 			for (const item of items) {
-				const name = item.name ? ` name="${attr(item.name)}"` : "";
-				lines.push(`  <group_message seq="${item.seq}" from="${attr(item.from)}"${name}>`);
+				lines.push(`  <group_message seq="${item.seq}" from="${attr(item.from)}">`);
 				if (item.body) lines.push(...indent(item.body, 4));
 				lines.push("  </group_message>");
 			}
@@ -342,14 +357,23 @@ export const piHerdrAgentPrompt = {
 			return lines.join("\n");
 		},
 
-		/** 管理信息卡片：完整成员表和每个成员的 role 原文直接注入，不截断。 */
+		/**
+		 * 管理信息卡片：完整成员表和每个成员的 role 原文直接注入，不截断。
+		 * changes 为上次管理信息版本之后的全部变更（已合并），放在成员表前。
+		 */
 		groupManagement: (
 			groupId: string,
 			owner: string,
-			you: { id: string; name?: string; role?: string },
-			members: readonly { id: string; name?: string; role?: string }[],
+			you: { id: string; role?: string },
+			members: readonly { id: string; role?: string }[],
+			changes: readonly GroupChangeView[] = [],
 		): string => {
 			const lines = [`<group_management group="${attr(groupId)}" owner="${attr(owner)}">`];
+			if (changes.length > 0) {
+				lines.push("  <changes>");
+				for (const change of changes) lines.push(...changeElement(change));
+				lines.push("  </changes>");
+			}
 			lines.push(...memberElement(2, "you", you));
 			lines.push("  <members>");
 			for (const member of members) lines.push(...memberElement(4, "member", member));

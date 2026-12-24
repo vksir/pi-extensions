@@ -272,7 +272,7 @@ _Avoid_: 频道、房间、team
 _Avoid_: admin、创建者、群管理员
 
 **管理信息 (group management info)**：
-群 id、群主、自己的身份与完整 role、当前全部成员及其完整 role 的文本。进群、加人、删人、改 role、指定群主时直接注入每个成员上下文，不截断、不折叠、不归档。
+群 id、群主、自己的身份与完整 role、当前全部成员及其完整 role，以及自上次管理信息版本以来的全部变更动作（created / member_added / member_removed / member_left / role_set / role_cleared / owner_set）。进群、加人、删人、改 role、指定群主时直接注入每个成员上下文，不截断、不折叠、不归档；同一回合或合并窗口内的多次变更合并为一张卡片，使用最新成员表并列出全部变更。模型可见内容只用 agent id 与 role，不带 agent 名称或群名。
 _Avoid_: 群配置、roster 快照、成员列表（指代不清时用全称）
 
 **群消息 (group message)**：
@@ -280,5 +280,5 @@ _Avoid_: 群配置、roster 快照、成员列表（指代不清时用全称）
 _Avoid_: 群聊记录、chat log
 
 **静默通知 (quiet notice)**：
-群内所有成员都停止轮次、没有待处理 `@` 且 `head > ownerNotifiedSeq` 时发给群主的一条 `kind="idle"` 群通知；同一 head 只通知一次。
+群内所有成员都停止轮次、没有待处理 `@` 且 `head > ownerNotifiedSeq` 时发给群主的一条 `kind="idle"` 群通知；同一 head 只通知一次。通知触发群主轮次前，先把群主游标之后的未读群历史静默注入其上下文（历史在前、通知在后）。
 _Avoid_: 空闲提醒、idle 通知

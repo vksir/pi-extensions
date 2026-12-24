@@ -65,6 +65,31 @@ export interface GroupArchive {
 	count: number;
 }
 
+export type GroupChangeAction =
+	| "created"
+	| "member_added"
+	| "member_removed"
+	| "member_left"
+	| "role_set"
+	| "role_cleared"
+	| "owner_set";
+
+/** 群成员表/群主变更记录；`version` 为变更后的 rosterVersion，模型可见内容只使用 action/by/id/role/owner。 */
+export interface GroupChange {
+	version: number;
+	at: number;
+	action: GroupChangeAction;
+	/** 触发变更的 agent id。 */
+	by?: string;
+	/** 被变更的成员 id。 */
+	id?: string;
+	/** TUI 展示用名称；不进入模型可见文案。 */
+	name?: string;
+	role?: string;
+	/** created 时的群主 id。 */
+	owner?: string;
+}
+
 export interface GroupDoc {
 	id: string;
 	/** 群名（仅人工查看；不进入模型可见文案）。 */
@@ -76,6 +101,8 @@ export interface GroupDoc {
 	createdAt: number;
 	rosterVersion: number;
 	members: GroupMember[];
+	/** 变更日志（按 rosterVersion 递增，最多保留最近若干条）；用于合并管理信息并列出动作。 */
+	changes: GroupChange[];
 	head: number;
 	messages: GroupMessage[];
 	archive?: GroupArchive;
@@ -106,6 +133,8 @@ export type GroupDocStore = Pick<HcClient, "docGet" | "docSet">;
 /** 群消息被 @ 触发时注入模型的卡片详情（TUI 渲染用）。 */
 export interface GroupChatDetails {
 	groupId: string;
+	/** 群名只给 TUI 展示，不进入模型可见文案。 */
+	groupName?: string;
 	messages: GroupMessage[];
 	truncated?: { count: number; path: string };
 }
@@ -113,14 +142,17 @@ export interface GroupChatDetails {
 /** 管理信息注入的详情。 */
 export interface GroupManagementDetails {
 	groupId: string;
+	groupName?: string;
 	owner: string;
 	you: { id: string; name?: string; role?: string };
 	members: GroupMember[];
+	changes: GroupChange[];
 }
 
 /** 群通知详情。 */
 export interface GroupNoticeDetails {
 	groupId: string;
+	groupName?: string;
 	kind: "removed" | "disbanded" | "idle";
 }
 
@@ -208,6 +240,38 @@ function normalizeMention(value: unknown): PendingMention | undefined {
 	return { seq: Math.floor(value.seq), memberId: value.memberId };
 }
 
+function normalizeChange(value: unknown): GroupChange | undefined {
+	if (!isRecord(value)) return undefined;
+	const actions: readonly string[] = [
+		"created",
+		"member_added",
+		"member_removed",
+		"member_left",
+		"role_set",
+		"role_cleared",
+		"owner_set",
+	];
+	if (
+		typeof value.version !== "number" ||
+		!Number.isFinite(value.version) ||
+		typeof value.action !== "string" ||
+		!actions.includes(value.action)
+	) {
+		return undefined;
+	}
+	const change: GroupChange = {
+		version: Math.max(0, Math.floor(value.version)),
+		at: typeof value.at === "number" && Number.isFinite(value.at) ? value.at : 0,
+		action: value.action as GroupChangeAction,
+	};
+	if (typeof value.by === "string" && value.by.trim()) change.by = value.by.trim();
+	if (typeof value.id === "string" && value.id.trim()) change.id = value.id.trim();
+	if (typeof value.name === "string" && value.name.trim()) change.name = value.name.trim();
+	if (typeof value.role === "string" && value.role.trim()) change.role = value.role;
+	if (typeof value.owner === "string" && value.owner.trim()) change.owner = value.owner.trim();
+	return change;
+}
+
 function normalizeArchive(value: unknown): GroupArchive | undefined {
 	if (!isRecord(value)) return undefined;
 	if (
@@ -239,6 +303,9 @@ export function normalizeGroupDoc(value: unknown): GroupDoc | undefined {
 				.map(normalizeMention)
 				.filter((entry): entry is PendingMention => Boolean(entry))
 		: [];
+	const changes = Array.isArray(value.changes)
+		? value.changes.map(normalizeChange).filter((entry): entry is GroupChange => Boolean(entry))
+		: [];
 	const doc: GroupDoc = {
 		id: value.id,
 		createdAt:
@@ -248,6 +315,7 @@ export function normalizeGroupDoc(value: unknown): GroupDoc | undefined {
 				? Math.max(0, Math.floor(value.rosterVersion))
 				: 1,
 		members,
+		changes,
 		head: typeof value.head === "number" && Number.isFinite(value.head) ? Math.max(0, Math.floor(value.head)) : 0,
 		messages,
 		pendingMentions,
@@ -699,37 +767,48 @@ export function buildGroupChat(group: GroupDoc, seenSeq: number, selfId: string)
 	});
 	return {
 		content,
-		details: { groupId: group.id, messages: unread, ...(truncated ? { truncated } : {}) },
+		details: {
+			groupId: group.id,
+			...(group.name ? { groupName: group.name } : {}),
+			messages: unread,
+			...(truncated ? { truncated } : {}),
+		},
 		unread,
 		nextSeen: Math.max(seenSeq, group.head),
 	};
 }
 
-/** 构造管理信息卡片：完整成员表 + 每个成员完整 role。 */
+/** 构造管理信息卡片：完整成员表 + 每个成员完整 role + 自 `sinceVersion` 以来的全部变更。 */
 export function buildGroupManagement(
 	group: GroupDoc,
 	selfId: string,
+	sinceVersion = 0,
 ): { content: string; details: GroupManagementDetails } | undefined {
 	const self = group.members.find((member) => member.id === selfId);
 	if (!self || !group.owner) return undefined;
 	const members = group.members.map((member) => ({ ...member }));
+	const changes = group.changes
+		.filter((change) => change.version > sinceVersion && change.version <= group.rosterVersion)
+		.map((change) => ({ ...change }));
 	const content = piHerdrAgentPrompt.messages.groupManagement(
 		group.id,
 		group.owner,
-		{ id: self.id, ...(self.name ? { name: self.name } : {}), ...(self.role ? { role: self.role } : {}) },
+		{ id: self.id, ...(self.role ? { role: self.role } : {}) },
 		members.map((member) => ({
 			id: member.id,
-			...(member.name ? { name: member.name } : {}),
 			...(member.role ? { role: member.role } : {}),
 		})),
+		changes,
 	);
 	return {
 		content,
 		details: {
 			groupId: group.id,
+			...(group.name ? { groupName: group.name } : {}),
 			owner: group.owner,
 			you: { id: self.id, ...(self.name ? { name: self.name } : {}), ...(self.role ? { role: self.role } : {}) },
 			members,
+			changes,
 		},
 	};
 }
@@ -738,10 +817,11 @@ export function buildGroupManagement(
 export function buildGroupNotice(
 	groupId: string,
 	kind: "removed" | "disbanded" | "idle",
+	groupName?: string,
 ): { content: string; details: GroupNoticeDetails } {
 	return {
 		content: piHerdrAgentPrompt.messages.groupNotice(groupId, kind),
-		details: { groupId, kind },
+		details: { groupId, ...(groupName ? { groupName } : {}), kind },
 	};
 }
 
@@ -757,13 +837,7 @@ export function formatGroupShow(group: GroupDoc): string {
 		piHerdrAgentPrompt.results.groupShowMembersHead(),
 	];
 	for (const member of group.members) {
-		lines.push(
-			piHerdrAgentPrompt.results.groupShowMember(
-				member.id,
-				member.name ?? member.id,
-				member.role,
-			),
-		);
+		lines.push(piHerdrAgentPrompt.results.groupShowMember(member.id, member.role));
 	}
 	return lines.join("\n");
 }

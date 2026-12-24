@@ -4,15 +4,17 @@
  * 展示位置：对话流里一张独立的卡片，用于被移出群、群解散、全员停止通知。
  * 效果：
  *
- *   group_notice  ← g1a2b3 · removed
- *   You were removed from this group.
+ *   group_notice  ← 方案评审 (g1a2b3) · idle
+ *   All members have stopped. No one is mentioned.
  *
- * 不折叠；整块铺 `customMessageBg`，头行标签 `toolTitle` 加粗，kind 与正文 `muted`。
+ * 不折叠；整块铺 `customMessageBg`，头行标签 `toolTitle` 加粗，群名/kind 与正文 `muted`/`dim`。
+ * 卡片正文用可读的说明句子，不直接展示模型看到的 XML。
  */
 
 import type { MessageRenderer } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import type { GroupNoticeDetails } from "../agent-groups.ts";
+import { groupLabel } from "./names.ts";
 
 /** 自定义消息类型。 */
 export const GROUP_NOTICE = "pi-herdr-agent:group-notice";
@@ -24,10 +26,21 @@ export const groupNoticeRenderer: MessageRenderer<GroupNoticeDetails> = (message
 	const kind = details?.kind ?? "notice";
 	const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
 	const label = theme.fg("toolTitle", theme.bold("group_notice"));
-	box.addChild(new Text(`${label}  ${theme.fg("muted", `← ${gid}`)}${theme.fg("dim", ` · ${kind}`)}`, 0, 0));
-	const content = typeof message.content === "string" ? message.content : "";
-	if (content) {
-		box.addChild(new Text(content.split("\n").map((line) => theme.fg("muted", line)).join("\n"), 0, 0));
+	box.addChild(
+		new Text(`${label}  ${theme.fg("muted", `← ${groupLabel(gid, details?.groupName)}`)}${theme.fg("dim", ` · ${kind}`)}`, 0, 0),
+	);
+	const body =
+		details?.kind === "removed"
+			? "You were removed from this group."
+			: details?.kind === "disbanded"
+				? "The group owner stopped and the group was deleted."
+				: details?.kind === "idle"
+					? "All group members have stopped. No member is mentioned."
+					: typeof message.content === "string"
+						? message.content
+						: "";
+	if (body) {
+		box.addChild(new Text(body.split("\n").map((line) => theme.fg("muted", line)).join("\n"), 0, 0));
 	}
 	return box;
 };
