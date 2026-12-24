@@ -10,6 +10,10 @@
  *   … (2 more lines, ctrl+o to expand)
  *   reviewer (7f3a) · started
  *
+ *   agent alice in g1a2b3
+ *   debate host
+ *   alice (7f3a) · started
+ *
  *   agent resume reviewer (a7k2)
  *   继续，把缺失的测试补上
  *   reviewer (a7k2) · resumed
@@ -26,6 +30,8 @@ import { agentLabel } from "./names.ts";
 
 export interface AgentLaunchArgs {
 	prompt?: string;
+	group?: string;
+	role?: string;
 	name?: string;
 	resume?: string;
 }
@@ -51,11 +57,13 @@ export function createAgentLaunchRenderers(
 		const tool = theme.fg("toolTitle", theme.bold("agent"));
 		const verb = args.resume ? `${tool} ${theme.fg("muted", "resume")}` : tool;
 		const target = args.resume ? agentLabel(args.resume, resolveName(args.resume)) : args.name;
-		const head = target ? `${verb} ${theme.fg("muted", target)}` : verb;
-		if (!args.prompt) return new Text(head, 0, 0);
+		const group = args.group ? ` ${theme.fg("muted", `in ${args.group}`)}` : "";
+		const head = target ? `${verb} ${theme.fg("muted", target)}${group}` : `${verb}${group}`;
+		const preview = args.prompt ?? (args.group ? args.role : undefined);
+		if (!preview) return new Text(head, 0, 0);
 
 		const hint = context.keyHint("app.tools.expand", "to expand");
-		return new Text(`${head}\n${theme.fg("muted", previewArg(args.prompt, context.expanded, theme, hint))}`, 0, 0);
+		return new Text(`${head}\n${theme.fg("muted", previewArg(preview, context.expanded, theme, hint))}`, 0, 0);
 	};
 
 	const renderResult: NonNullable<ToolRenderers["renderResult"]> = (result, _options, theme) => {

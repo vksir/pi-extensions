@@ -223,7 +223,9 @@ export interface AgentRow {
 }
 
 interface AgentParams {
-	prompt: string;
+	prompt?: string;
+	group?: string;
+	role?: string;
 	name?: string;
 	model?: string;
 	thinking?: (typeof THINKING_LEVELS)[number];
@@ -249,11 +251,16 @@ interface AgentOpsParams {
 }
 
 interface GroupOpsParams {
-	action: "create" | "add" | "remove" | "role" | "owner" | "list" | "show" | "delete";
+	action: "create" | "add" | "remove" | "role" | "owner" | "send" | "list" | "show" | "delete";
 	group?: string;
 	name?: string;
 	id?: string;
 	role?: string;
+	join?: boolean;
+	owner?: string;
+	members?: string[];
+	message?: string;
+	mentions?: string[];
 }
 
 interface SessionFacts {
@@ -1157,6 +1164,37 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		}
 	};
 
+	const normalizeRoleInput = (role: string | undefined): string | undefined => {
+		const text = role?.trim();
+		return text ? text : undefined;
+	};
+
+	/** 把一名成员写入群文档并同步状态；成员已存在或群已消失时返回 undefined。 */
+	const addMemberToGroup = async (
+		groupId: string,
+		member: { id: string; name: string; role?: string },
+	): Promise<{ group: GroupDoc; becameOwner: boolean } | undefined> => {
+		let becameOwner = false;
+		const updated = await updateGroupDoc(hc, groupId, (doc) => {
+			if (doc.members.some((entry) => entry.id === member.id)) return undefined;
+			becameOwner = !doc.owner;
+			doc.members.push({
+				id: member.id,
+				name: member.name,
+				...(member.role ? { role: member.role } : {}),
+			});
+			if (!doc.owner) doc.owner = member.id;
+			doc.rosterVersion += 1;
+			return doc;
+		});
+		if (!updated) return undefined;
+		await setMemberGroupState(hc, member.id, groupId, { seenSeq: 0, rosterVersion: 0 });
+		if (becameOwner) await updateGroupIndexOwner(groupId, updated.owner);
+		await broadcastGroupSync(updated);
+		void syncGroupWatches();
+		return { group: updated, becameOwner };
+	};
+
 	const sendGroupManagementMessage = (group: GroupDoc): boolean => {
 		const built = buildGroupManagement(group, myId);
 		if (!built) return false;
@@ -1842,7 +1880,13 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			description: piHerdrAgentPrompt.declarations.agent.description,
 			promptSnippet: piHerdrAgentPrompt.system.snippets.agent,
 			parameters: Type.Object({
-				prompt: Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.prompt }),
+				prompt: Type.Optional(
+					Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.prompt }),
+				),
+				group: Type.Optional(
+					Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.group }),
+				),
+				role: Type.Optional(Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.role })),
 				name: Type.Optional(Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.name })),
 				model: Type.Optional(Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.model })),
 				thinking: Type.Optional(
@@ -1873,6 +1917,19 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	const startAgent = async (params: AgentParams, ctx: ExtensionContext) => {
+		if (params.role !== undefined && !params.group) {
+			return fail(piHerdrAgentPrompt.results.errors.roleRequiresGroup(), "start");
+		}
+		const groupId = params.group?.trim() || undefined;
+		if (groupId) {
+			if ((params.prompt ?? "").trim()) return fail(piHerdrAgentPrompt.results.errors.promptWithGroup(), "start");
+			const { group } = await readGroup(hc, groupId);
+			if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(groupId), "start", groupId);
+			if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(groupId), "start", groupId);
+		} else if (!params.prompt?.trim()) {
+			return fail(piHerdrAgentPrompt.results.errors.promptRequired(), "start");
+		}
+
 		// 先把目录准备好：建不出来就不该去碰 hc。
 		const cwd = prepareChildCwd(params.cwd, ctx.cwd || process.cwd());
 		const terminals = await listTerminals();
@@ -1892,25 +1949,56 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		const model = params.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
 		const thinking = params.thinking ?? ctx.thinkingLevel;
 
-		await launch({
+		const launched = await launch({
 			id,
 			name,
 			cwd,
 			model,
 			thinking,
-			prompt: params.prompt,
+			prompt: groupId ? undefined : params.prompt,
 			ctx,
 			destroyTime: normalizeDestroyTime(params.destroy_time),
 		});
-		return ok(piHerdrAgentPrompt.results.startedAgent(id, name), {
-			action: "start",
-			id,
-			name,
-		});
+		if (!groupId) {
+			return ok(piHerdrAgentPrompt.results.startedAgent(id, name), {
+				action: "start",
+				id,
+				name,
+			});
+		}
+
+		const role = normalizeRoleInput(params.role);
+		const current = await readGroup(hc, groupId);
+		if (!current.group || !canManageGroup(current.group)) {
+			await hc.kill(launched.address).catch(() => undefined);
+			const text = current.group
+				? piHerdrAgentPrompt.results.errors.notOwner(groupId)
+				: piHerdrAgentPrompt.results.errors.unknownGroup(groupId);
+			return fail(text, "start", groupId);
+		}
+		const added = await addMemberToGroup(groupId, { id, name, ...(role ? { role } : {}) });
+		if (!added) {
+			await hc.kill(launched.address).catch(() => undefined);
+			const after = await readGroup(hc, groupId);
+			return fail(
+				after.group
+					? piHerdrAgentPrompt.results.errors.alreadyMember(groupId, id)
+					: piHerdrAgentPrompt.results.errors.unknownGroup(groupId),
+				"start",
+				after.group ? id : groupId,
+			);
+		}
+		const text = added.becameOwner
+			? piHerdrAgentPrompt.results.startedGroupMemberOwner(id, name, groupId)
+			: piHerdrAgentPrompt.results.startedGroupMember(id, name, groupId);
+		return ok(text, { action: "start", id, name, group: groupId });
 	};
 
 	const resumeAgent = async (params: AgentParams, ctx: ExtensionContext) => {
 		const id = params.resume!;
+		if (params.group !== undefined) return fail(piHerdrAgentPrompt.results.errors.groupWithResume(), "resume", id);
+		if (params.role !== undefined) return fail(piHerdrAgentPrompt.results.errors.roleRequiresGroup(), "resume", id);
+		if (!params.prompt?.trim()) return fail(piHerdrAgentPrompt.results.errors.promptRequired(), "resume", id);
 		// 换目录 resume 会让 pi 在自己的 sessions 目录下找不到会话，静默开一个空会话。
 		if (params.cwd) return fail(piHerdrAgentPrompt.results.errors.cwdOnResume(id), "resume", id);
 		const terminals = await listTerminals();
@@ -1976,13 +2064,13 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		cwd: string;
 		model?: string;
 		thinking?: string;
-		prompt: string;
+		prompt?: string;
 		ctx: ExtensionContext;
 		/** 空闲销毁秒数；0 = 永不。 */
 		destroyTime: number;
 	}
 
-	const launch = async (launchOptions: LaunchOptions): Promise<void> => {
+	const launch = async (launchOptions: LaunchOptions): Promise<{ address: string }> => {
 		const { id, name, cwd, model, thinking, prompt, ctx, destroyTime } = launchOptions;
 		const argv = ["pi", "--session-id", `pi-${id}`, "--name", name];
 		if (model) argv.push("--model", model);
@@ -2024,15 +2112,18 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			throw new Error(ready.reason);
 		}
 
-		const asked = rememberAnswer({ id, name }, run.address);
-		try {
-			await enqueueInbox(id, formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "ask", body: prompt }));
-		} catch (error) {
-			if (asked) dropOutbound(id);
-			await hc.kill(run.address).catch(() => undefined);
-			throw error;
+		if (prompt !== undefined) {
+			const asked = rememberAnswer({ id, name }, run.address);
+			try {
+				await enqueueInbox(id, formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "ask", body: prompt }));
+			} catch (error) {
+				if (asked) dropOutbound(id);
+				await hc.kill(run.address).catch(() => undefined);
+				throw error;
+			}
+			if (asked) void watchAnswer(id, asked, true);
 		}
-		if (asked) void watchAnswer(id, asked, true);
+		return { address: run.address };
 	};
 
 	/**
@@ -2256,15 +2347,28 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		return false;
 	};
 
-	/** 往群发一条消息并触发被 @ 的成员；目标不是群时不会走到这里。 */
-	const sendGroupJob = async (params: AgentOpsParams, ctx: ExtensionContext) => {
-		const groupId = params.id!;
+	/** 往群发一条消息并触发被 mention 的成员；目标不是群时不会走到这里。 */
+	const sendGroupMessage = async (
+		groupId: string,
+		body: string,
+		explicitMentions: readonly string[] | undefined,
+		ctx: ExtensionContext,
+	) => {
 		const { group } = await readGroup(hc, groupId);
 		if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(groupId), "send", groupId);
 		const selfMember = group.members.find((member) => member.id === myId);
 		if (!selfMember) return fail(piHerdrAgentPrompt.results.errors.notMember(groupId), "send", groupId);
-		const body = params.message!;
-		const mentions = parseGroupMentions(body, group.members, myId);
+		const explicit: string[] = [];
+		for (const raw of explicitMentions ?? []) {
+			const id = raw.trim();
+			if (!id || id === myId) continue;
+			if (!group.members.some((member) => member.id === id)) {
+				return fail(piHerdrAgentPrompt.results.errors.memberNotFound(groupId, id), "send", groupId);
+			}
+			if (!explicit.includes(id)) explicit.push(id);
+		}
+		const parsed = parseGroupMentions(body, group.members, myId);
+		const mentions = [...explicit, ...parsed.filter((id) => !explicit.includes(id))];
 		let appended;
 		try {
 			appended = await appendGroupMessage(hc, groupId, {
@@ -2313,6 +2417,10 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			triggered,
 		});
 	};
+
+	/** `agent_ops send` 发往群聊：沿用正文 `@` 解析。 */
+	const sendGroupJob = async (params: AgentOpsParams, ctx: ExtensionContext) =>
+		sendGroupMessage(params.id!, params.message!, undefined, ctx);
 
 	/**
 	 * 发一条消息。不检查对方状态：忙就由对方插进当前轮或排队，闲就起一轮。
@@ -2368,11 +2476,6 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// ─── 工具：group_ops ───
 
-	const normalizeRoleInput = (role: string | undefined): string | undefined => {
-		const text = role?.trim();
-		return text ? text : undefined;
-	};
-
 	const registerGroupTool = (): void => {
 		const renderCall = createGroupOpsRenderCall();
 		pi.registerTool({
@@ -2381,9 +2484,12 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			description: piHerdrAgentPrompt.declarations.groupOps.description,
 			promptSnippet: piHerdrAgentPrompt.system.snippets.groupOps,
 			parameters: Type.Object({
-				action: StringEnum(["create", "add", "remove", "role", "owner", "list", "show", "delete"] as const, {
-					description: piHerdrAgentPrompt.declarations.groupOps.parameters.action,
-				}),
+				action: StringEnum(
+					["create", "add", "remove", "role", "owner", "send", "list", "show", "delete"] as const,
+					{
+						description: piHerdrAgentPrompt.declarations.groupOps.parameters.action,
+					},
+				),
 				group: Type.Optional(
 					Type.String({ description: piHerdrAgentPrompt.declarations.groupOps.parameters.group }),
 				),
@@ -2394,6 +2500,25 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				role: Type.Optional(
 					Type.String({ description: piHerdrAgentPrompt.declarations.groupOps.parameters.role }),
 				),
+				join: Type.Optional(
+					Type.Boolean({ description: piHerdrAgentPrompt.declarations.groupOps.parameters.join }),
+				),
+				owner: Type.Optional(
+					Type.String({ description: piHerdrAgentPrompt.declarations.groupOps.parameters.owner }),
+				),
+				members: Type.Optional(
+					Type.Array(Type.String(), {
+						description: piHerdrAgentPrompt.declarations.groupOps.parameters.members,
+					}),
+				),
+				message: Type.Optional(
+					Type.String({ description: piHerdrAgentPrompt.declarations.groupOps.parameters.message }),
+				),
+				mentions: Type.Optional(
+					Type.Array(Type.String(), {
+						description: piHerdrAgentPrompt.declarations.groupOps.parameters.mentions,
+					}),
+				),
 			}),
 			renderCall,
 			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -2402,6 +2527,31 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				try {
 					switch (typed.action) {
 						case "create": {
+							const join = typed.join !== false;
+							const memberInputs: GroupMember[] = [];
+							const seenMembers = new Set<string>();
+							if (join) {
+								const selfTarget = await liveAgentTerminal(myId).catch(() => undefined);
+								const selfName = selfTarget?.name ?? displayName(ctx) ?? myId;
+								memberInputs.push({ id: myId, name: selfName });
+								seenMembers.add(myId);
+							}
+							for (const rawId of typed.members ?? []) {
+								const id = rawId.trim();
+								if (!id || seenMembers.has(id)) continue;
+								const target = await liveAgentTerminal(id);
+								if (!target) {
+									return fail(piHerdrAgentPrompt.results.errors.notRunning(id), "create", id);
+								}
+								memberInputs.push({ id, name: target.name });
+								seenMembers.add(id);
+							}
+							const explicitOwner = typed.owner?.trim() || undefined;
+							if (explicitOwner && !seenMembers.has(explicitOwner)) {
+								return fail(piHerdrAgentPrompt.results.errors.ownerNotMember(explicitOwner), "create", explicitOwner);
+							}
+							const owner = explicitOwner ?? memberInputs[0]?.id;
+
 							const { index } = await readGroupIndex(hc);
 							const taken = new Set(Object.keys(index.groups));
 							let groupId: string | undefined;
@@ -2417,26 +2567,36 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 							}
 							if (!groupId) return fail(piHerdrAgentPrompt.results.errors.noId(), "create");
 							const groupName = typed.name?.trim() || undefined;
-							// 建群者不自动成为群主或成员；第一个进群的成员自动成为群主。
 							const group: GroupDoc = {
 								id: groupId,
 								...(groupName ? { name: groupName } : {}),
 								createdBy: myId,
 								createdAt: now(),
-								rosterVersion: 1,
-								members: [],
+								rosterVersion: 1 + memberInputs.length,
+								members: memberInputs,
 								head: 0,
 								messages: [],
 								pendingMentions: [],
 								ownerNotifiedSeq: 0,
+								...(owner ? { owner } : {}),
 							};
 							await createGroupDoc(hc, group);
 							await updateGroupIndex(hc, (current) => {
 								current.groups[groupId!] = {
 									...(groupName ? { name: groupName } : {}),
+									...(owner ? { owner } : {}),
 								};
 								return current;
 							});
+							for (const member of memberInputs) {
+								await setMemberGroupState(hc, member.id, groupId, { seenSeq: 0, rosterVersion: 0 }).catch((error) => {
+									appendNote(`could not initialize member state ${member.id}/${groupId}: ${errorMessage(error)}`);
+								});
+							}
+							if (memberInputs.length > 0) {
+								await broadcastGroupSync(group);
+								void syncGroupWatches();
+							}
 							return ok(piHerdrAgentPrompt.results.groupCreated(groupId), {
 								action: "create",
 								id: groupId,
@@ -2449,38 +2609,33 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 							const { group } = await readGroup(hc, typed.group);
 							if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "add", typed.group);
 							if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(typed.group), "add", typed.group);
-							const becomesOwner = !group.owner;
 							if (group.members.some((member) => member.id === typed.id)) {
 								return fail(piHerdrAgentPrompt.results.errors.alreadyMember(typed.group, typed.id), "add", typed.id);
 							}
 							const target = await liveAgentTerminal(typed.id);
 							if (!target) return fail(piHerdrAgentPrompt.results.errors.notRunning(typed.id), "add", typed.id);
 							const role = normalizeRoleInput(typed.role);
-							const updated = await updateGroupDoc(hc, typed.group, (doc) => {
-								if (doc.members.some((member) => member.id === typed.id)) return undefined;
-								doc.members.push({
-									id: typed.id!,
-									name: target.name,
-									...(role ? { role } : {}),
-								});
-								if (!doc.owner) doc.owner = typed.id;
-								doc.rosterVersion += 1;
-								return doc;
+							const added = await addMemberToGroup(typed.group, {
+								id: typed.id,
+								name: target.name,
+								...(role ? { role } : {}),
 							});
-							if (!updated) return fail(piHerdrAgentPrompt.results.errors.alreadyMember(typed.group, typed.id), "add", typed.id);
-							await setMemberGroupState(hc, typed.id, typed.group, { seenSeq: 0, rosterVersion: 0 });
-							if (updated.owner === typed.id) await updateGroupIndexOwner(typed.group, updated.owner);
-							await broadcastGroupSync(updated);
-							void syncGroupWatches();
-							const resultText =
-								becomesOwner && updated.owner === typed.id
-									? piHerdrAgentPrompt.results.groupAddedOwner(typed.id, target.name, typed.group)
-									: piHerdrAgentPrompt.results.groupAdded(typed.id, target.name, typed.group);
+							if (!added) return fail(piHerdrAgentPrompt.results.errors.alreadyMember(typed.group, typed.id), "add", typed.id);
+							const resultText = added.becameOwner
+								? piHerdrAgentPrompt.results.groupAddedOwner(typed.id, target.name, typed.group)
+								: piHerdrAgentPrompt.results.groupAdded(typed.id, target.name, typed.group);
 							return ok(resultText, {
 								action: "add",
 								id: typed.id,
 								group: typed.group,
 							});
+						}
+						case "send": {
+							if (!typed.group) return fail(piHerdrAgentPrompt.results.errors.groupRequired("send"), "send");
+							if (!typed.message?.trim()) {
+								return fail(piHerdrAgentPrompt.results.errors.messageRequired("send"), "send", typed.group);
+							}
+							return await sendGroupMessage(typed.group, typed.message, typed.mentions, ctx);
 						}
 						case "remove": {
 							if (!typed.group) return fail(piHerdrAgentPrompt.results.errors.groupRequired("remove"), "remove");

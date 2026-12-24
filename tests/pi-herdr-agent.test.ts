@@ -565,10 +565,12 @@ test("agent tool exposes destroy_time and no longer the old parameter name", asy
 	assert.deepEqual(Object.keys(schema.properties).sort(), [
 		"cwd",
 		"destroy_time",
+		"group",
 		"model",
 		"name",
 		"prompt",
 		"resume",
+		"role",
 		"thinking",
 	]);
 	assert.match(schema.properties.destroy_time.description ?? "", /^Seconds of idleness before the agent process is destroyed/);
@@ -2622,7 +2624,7 @@ test("group_ops create is empty, first added member becomes owner, owner action 
 
 	const created = await group.execute(
 		"call",
-		{ action: "create", name: "方案评审" },
+		{ action: "create", join: false, name: "方案评审" },
 		undefined,
 		undefined,
 		context(),
@@ -2759,7 +2761,7 @@ test("roundtable: mentions trigger unread increments and plain messages do not w
 		env: { PI_AGENT_ID: "bbbb", PI_AGENT_NAME: "helper", PI_AGENT_DEPTH: "1" },
 	});
 	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(root.pi, { name: "圆桌" });
+	const gid = await createGroup(root.pi, { name: "圆桌", join: false });
 	await addMember(root.pi, gid, "aaaa", "先发言");
 	await addMember(root.pi, gid, "bbbb", "后发言");
 	await addMember(root.pi, gid, "5e6f70", "主持圆桌");
@@ -2835,7 +2837,7 @@ test("group history keeps newest messages, archives complete old ones, and expor
 	hc.terminals = groupTerminals();
 	const { pi } = await setup({ hc, agentDir, exportDir, groupHistoryMaxBytes: 700 });
 	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(pi, { name: "长历史" });
+	const gid = await createGroup(pi, { name: "长历史", join: false });
 	await addMember(pi, gid, "5e6f70", "主持人");
 	const bodies = [1, 2, 3, 4].map((index) => `MSG-${index}-` + "x".repeat(180));
 	for (const body of bodies) {
@@ -2915,7 +2917,7 @@ test("members in a group never auto-destroy; owner shutdown deletes group; membe
 	hc.terminals = groupTerminals();
 	const root = await setup({ hc, agentDir });
 	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(root.pi, {});
+	const gid = await createGroup(root.pi, { join: false });
 	await addMember(root.pi, gid, "bbbb");
 	await addMember(root.pi, gid, "aaaa");
 	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).owner, "bbbb");
@@ -2974,7 +2976,7 @@ test("quiet group notifies owner once when all members stop with no pending ment
 	hc.terminals = groupTerminals();
 	const { pi } = await setup({ hc, agentDir });
 	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(pi, {});
+	const gid = await createGroup(pi, { join: false });
 	await addMember(pi, gid, "5e6f70");
 	await pi.tools
 		.get("agent_ops")!
@@ -3003,7 +3005,7 @@ test("group_ops enforces creator/owner/member permissions and group send ignores
 	];
 	const root = await setup({ hc, agentDir });
 	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(root.pi, { name: "perm" });
+	const gid = await createGroup(root.pi, { name: "perm", join: false });
 	await addMember(root.pi, gid, "aaaa");
 	await addMember(root.pi, gid, "bbbb");
 
@@ -3082,7 +3084,7 @@ test("group_ops enforces creator/owner/member permissions and group send ignores
 	const ownerSend = await childA.pi.tools
 		.get("agent_ops")!
 		.execute("call", { action: "send", id: gid, message: "hello", type: "ask" }, undefined, undefined, context());
-	assert.match(toolResultText(ownerSend), new RegExp(`^Sent to group ${gid}\\.$`));
+	assert.match(toolResultText(ownerSend), new RegExp(`^Sent to group ${gid}\\. Triggered none\\.$`));
 	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).pendingMentions.length, 0);
 
 	const outsiderSend = await childC.pi.tools
@@ -3121,16 +3123,20 @@ test("mentioning an offline roster member resumes its pi session; failure remove
 	hc.terminals = groupTerminals();
 	const { pi } = await setup({ hc, agentDir, sessionDir });
 	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(pi, {});
+	const gid = await createGroup(pi, { join: false });
 	await addMember(pi, gid, "aaaa");
 	await addMember(pi, gid, "5e6f70");
 	await addMember(pi, gid, "bbbb");
 
-	// aaaa 终端消失但仍在成员表里：@ 时自动 resume。
+	// aaaa 终端消失但仍在成员表里：group_ops send 显式 mentions 触发时自动 resume。
 	hc.terminals = hc.terminals.filter((face) => face.address !== "t10");
-	const sent = await pi.tools
-		.get("agent_ops")!
-		.execute("call", { action: "send", id: gid, message: "@aaaa 回来" }, undefined, undefined, context());
+	const sent = await groupTool(pi).execute(
+		"call",
+		{ action: "send", group: gid, message: "回来", mentions: ["aaaa"] },
+		undefined,
+		undefined,
+		context(),
+	);
 	assert.match(toolResultText(sent), new RegExp(`^Sent to group ${gid}\\. Triggered aaaa\\.$`));
 	const run = hc.callsOf("run").at(-1)?.params;
 	assert.ok(run);
@@ -3138,15 +3144,19 @@ test("mentioning an offline roster member resumes its pi session; failure remove
 	assert.equal(run.env.PI_AGENT_ID, "aaaa");
 	assert.ok((hc.docs.get(groupDocName(gid))?.value as any).members.some((member: any) => member.id === "aaaa"));
 
-	// 没有会话可 resume：按终止退群。
+	// 没有会话可 resume：按终止退群，结果没有 trigger 它。
 	hc.run = async () => {
 		throw new HcError("spawn_failed", "cannot start");
 	};
 	hc.terminals = hc.terminals.filter((face) => face.address !== "t11");
-	const sentB = await pi.tools
-		.get("agent_ops")!
-		.execute("call", { action: "send", id: gid, message: "@bbbb 回来" }, undefined, undefined, context());
-	assert.match(toolResultText(sentB), new RegExp(`^Sent to group ${gid}\\.$`));
+	const sentB = await groupTool(pi).execute(
+		"call",
+		{ action: "send", group: gid, message: "回来", mentions: ["bbbb"] },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(sentB), new RegExp(`^Sent to group ${gid}\\. Triggered none\\.$`));
 	assert.ok(!(hc.docs.get(groupDocName(gid))?.value as any).members.some((member: any) => member.id === "bbbb"));
 });
 
@@ -3157,7 +3167,7 @@ test("hard-killing a member or the owner updates the group through terminal watc
 	hc.terminals = groupTerminals();
 	const root = await setup({ hc, agentDir });
 	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(root.pi, {});
+	const gid = await createGroup(root.pi, { join: false });
 	await addMember(root.pi, gid, "aaaa");
 	await addMember(root.pi, gid, "bbbb");
 	const ownerA = await setup({
@@ -3189,7 +3199,7 @@ test("hard-killing a member or the owner updates the group through terminal watc
 		terminal({ address: "t12", name: "owner2", parent: "t4m", labels: { "pi.agent": "cccc" } }),
 		terminal({ address: "t13", name: "member2", parent: "t4m", labels: { "pi.agent": "dddd" } }),
 	];
-	const gid2 = await createGroup(root.pi, {});
+	const gid2 = await createGroup(root.pi, { join: false });
 	await addMember(root.pi, gid2, "cccc");
 	await addMember(root.pi, gid2, "dddd");
 	const owner2 = await setup({
@@ -3219,4 +3229,481 @@ test("hard-killing a member or the owner updates the group through terminal watc
 		member2.pi.messages.find((entry) => entry.message.customType === GROUP_NOTICE)?.options,
 		{ deliverAs: "steer", triggerTurn: false },
 	);
+});
+
+test("group_ops schema exposes create roster and send mention parameters", async () => {
+	const { pi } = await setup();
+	const schema = pi.tools.get("group_ops")?.parameters as {
+		properties: Record<string, { description?: string }>;
+	};
+	assert.deepEqual(Object.keys(schema.properties).sort(), [
+		"action",
+		"group",
+		"id",
+		"join",
+		"members",
+		"mentions",
+		"message",
+		"name",
+		"owner",
+		"role",
+	]);
+	assert.match(schema.properties.join.description ?? "", /Defaults to true/);
+	assert.match(schema.properties.mentions.description ?? "", /trigger on send/);
+});
+
+test("group_ops create joins creator as owner by default and supports join, owner, and members", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = [
+		...groupTerminals(),
+		terminal({ address: "t12", name: "outsider", parent: "t4m", labels: { "pi.agent": "cccc" } }),
+	];
+	const { pi } = await setup({ hc, agentDir });
+	await pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const group = groupTool(pi);
+
+	// 默认 join=true：建群者自动入群并成为群主，直接收到管理信息（不含群名）。
+	const created = await group.execute(
+		"call",
+		{ action: "create", name: "默认群" },
+		undefined,
+		undefined,
+		context(),
+	);
+	const gid = groupIdOfResult(created);
+	const doc = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.equal(doc.owner, "5e6f70");
+	assert.deepEqual(doc.members, [{ id: "5e6f70", name: "root" }]);
+	assert.equal(doc.rosterVersion, 2);
+	assert.equal(doc.createdBy, "5e6f70");
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid].owner, "5e6f70");
+	await flush(20);
+	const management = groupMessages(pi, GROUP_MANAGEMENT).at(-1)!;
+	assert.match(management.content, new RegExp(`<group_management group="${gid}" owner="5e6f70">`));
+	assert.ok(management.content.includes('<you id="5e6f70" name="root"'));
+	assert.ok(!management.content.includes("默认群"));
+	assert.deepEqual(
+		pi.messages.find((entry) => entry.message.customType === GROUP_MANAGEMENT)?.options,
+		{ deliverAs: "steer", triggerTurn: false },
+	);
+	assert.deepEqual((hc.docs.get(memberStateDocName("5e6f70"))?.value as any).groups[gid], {
+		seenSeq: 0,
+		rosterVersion: doc.rosterVersion,
+	});
+
+	// join=false 且无成员：允许空群，建群者不入群。
+	const createdEmpty = await group.execute(
+		"call",
+		{ action: "create", join: false, name: "空群" },
+		undefined,
+		undefined,
+		context(),
+	);
+	const emptyId = groupIdOfResult(createdEmpty);
+	const emptyDoc = hc.docs.get(groupDocName(emptyId))?.value as any;
+	assert.equal(emptyDoc.owner, undefined);
+	assert.deepEqual(emptyDoc.members, []);
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[emptyId].owner, undefined);
+	const managementCount = groupMessages(pi, GROUP_MANAGEMENT).length;
+	await flush(10);
+	assert.equal(groupMessages(pi, GROUP_MANAGEMENT).length, managementCount);
+
+	// 建群时原子加入成员并指定 owner；重复 id 去重。
+	const createdRoster = await group.execute(
+		"call",
+		{ action: "create", join: false, name: "初始", owner: "bbbb", members: ["aaaa", "bbbb", "aaaa"] },
+		undefined,
+		undefined,
+		context(),
+	);
+	const rosterId = groupIdOfResult(createdRoster);
+	const rosterDoc = hc.docs.get(groupDocName(rosterId))?.value as any;
+	assert.equal(rosterDoc.owner, "bbbb");
+	assert.deepEqual(
+		rosterDoc.members.map((member: any) => [member.id, member.name]),
+		[
+			["aaaa", "kid"],
+			["bbbb", "helper"],
+		],
+	);
+	assert.equal(rosterDoc.rosterVersion, 3);
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[rosterId].owner, "bbbb");
+	assert.ok((hc.docs.get(memberStateDocName("aaaa"))?.value as any).groups[rosterId]);
+	assert.ok((hc.docs.get(memberStateDocName("bbbb"))?.value as any).groups[rosterId]);
+
+	// 默认加入的建群者也可以把 owner 指定给另一个人。
+	const createdOwnerOther = await group.execute(
+		"call",
+		{ action: "create", owner: "bbbb", members: ["bbbb", "aaaa"] },
+		undefined,
+		undefined,
+		context(),
+	);
+	const otherId = groupIdOfResult(createdOwnerOther);
+	const otherDoc = hc.docs.get(groupDocName(otherId))?.value as any;
+	assert.equal(otherDoc.owner, "bbbb");
+	assert.deepEqual(
+		otherDoc.members.map((member: any) => member.id),
+		["5e6f70", "bbbb", "aaaa"],
+	);
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[otherId].owner, "bbbb");
+	await flush(20);
+	assert.ok(groupMessages(pi, GROUP_MANAGEMENT).at(-1)!.content.includes('owner="bbbb"'));
+
+	// join=false 未指定 owner 时，第一个成员成为群主。
+	const firstMember = await group.execute(
+		"call",
+		{ action: "create", join: false, members: ["aaaa", "bbbb"] },
+		undefined,
+		undefined,
+		context(),
+	);
+	const firstId = groupIdOfResult(firstMember);
+	assert.equal((hc.docs.get(groupDocName(firstId))?.value as any).owner, "aaaa");
+
+	// 校验失败不留下半成品群。
+	const groupsBefore = Object.keys((hc.docs.get("gr.index")?.value as any).groups).length;
+	const badOwner = await group.execute(
+		"call",
+		{ action: "create", join: false, members: ["aaaa"], owner: "bbbb" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(badOwner), "Error: owner 'bbbb' must be a member of the group.");
+	const badMember = await group.execute(
+		"call",
+		{ action: "create", members: ["dddd"] },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(badMember), "Error: agent 'dddd' is not running.");
+	assert.equal(Object.keys((hc.docs.get("gr.index")?.value as any).groups).length, groupsBefore);
+});
+
+test("agent starts a group member idle without an initial ask and falls back to first member owner", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const root = await setup({ hc, agentDir });
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, {});
+	const agentTool = root.pi.tools.get("agent")!;
+
+	const started = await agentTool.execute(
+		"call",
+		{ name: "alice", group: gid, role: "主持讨论" },
+		undefined,
+		undefined,
+		context(),
+	);
+	const text = toolResultText(started);
+	assert.match(text, new RegExp(`^Started agent [0-9a-f]{6} as 'alice' in group ${gid}\\.$`));
+	const aliceId = String(started.details.id);
+	assert.equal(started.details.group, gid);
+	assert.equal((started.details as any).error, undefined);
+	const run = hc.callsOf("run").at(-1)!.params;
+	assert.equal((run.argv as string[]).includes("--session-id"), true);
+	assert.ok((run.argv as string[]).includes(`pi-${aliceId}`));
+	const aliceEntries = parseInboxMessages(hc.docs.get(inboxDocName(aliceId))?.value)
+		.map((entry) => parseInboxEntry(entry.text))
+		.filter(Boolean);
+	// 没有初始 ask；只有入群触发的 group_sync。
+	assert.equal(aliceEntries.length, 1);
+	assert.equal(aliceEntries[0]!.kind, "group_sync");
+	const groupAfterSpawn = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.equal(groupAfterSpawn.owner, "5e6f70");
+	const aliceMember = groupAfterSpawn.members.find((member: any) => member.id === aliceId);
+	assert.equal(aliceMember.name, "alice");
+	assert.equal(aliceMember.role, "主持讨论");
+	await flush(20);
+	assert.ok(groupMessages(root.pi, GROUP_MANAGEMENT).at(-1)!.content.includes("主持讨论"));
+
+	// 参数组合错误在启动前就被拒绝。
+	const runCount = hc.callsOf("run").length;
+	const withPrompt = await agentTool.execute(
+		"call",
+		{ name: "bad", prompt: "do something", group: gid },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(withPrompt), "Error: prompt cannot be used with group.");
+	const roleOnly = await agentTool.execute(
+		"call",
+		{ name: "bad", role: "x" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(roleOnly), "Error: role requires group.");
+	const noPrompt = await agentTool.execute(
+		"call",
+		{ name: "bad" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(noPrompt), "Error: prompt is required unless group is set.");
+	const resumeGroup = await agentTool.execute(
+		"call",
+		{ resume: "deadbe", prompt: "x", group: gid },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(resumeGroup), "Error: group cannot be used with resume.");
+	const resumeRole = await agentTool.execute(
+		"call",
+		{ resume: "deadbe", prompt: "x", role: "x" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(resumeRole), "Error: role requires group.");
+	const resumeNoPrompt = await agentTool.execute(
+		"call",
+		{ resume: "deadbe" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(resumeNoPrompt), "Error: prompt is required unless group is set.");
+	const unknownGroup = await agentTool.execute(
+		"call",
+		{ name: "bad", group: "gfffff" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(unknownGroup), "Error: no group with id 'gfffff'.");
+	assert.equal(hc.callsOf("run").length, runCount);
+
+	// 无群主的空群：直接启动的新成员成为群主，返回明确告知。
+	const emptyGid = await createGroup(root.pi, { join: false });
+	const bobStarted = await agentTool.execute(
+		"call",
+		{ name: "bob", group: emptyGid, role: "第一位" },
+		undefined,
+		undefined,
+		context(),
+	);
+	const bobId = String(bobStarted.details.id);
+	assert.equal(
+		toolResultText(bobStarted),
+		`Started agent ${bobId} as 'bob' in group ${emptyGid}. ${bobId} is now the group owner.`,
+	);
+	const bobDoc = hc.docs.get(groupDocName(emptyGid))?.value as any;
+	assert.equal(bobDoc.owner, bobId);
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[emptyGid].owner, bobId);
+
+	// 普通成员不能通过 agent 直接往群里启动新成员；建群者可以。
+	const memberGid = await createGroup(root.pi, {
+		join: false,
+		owner: "bbbb",
+		members: ["aaaa", "bbbb"],
+	});
+	const memberA = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "aaaa", PI_AGENT_DEPTH: "1" },
+	});
+	await memberA.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush(20);
+	const denied = await memberA.pi.tools.get("agent")!.execute(
+		"call",
+		{ name: "newbie", group: memberGid },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(denied), `Error: you are not the owner or creator of group '${memberGid}'.`);
+	const rootCreated = await agentTool.execute(
+		"call",
+		{ name: "carol", group: memberGid },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(rootCreated), new RegExp(`^Started agent [0-9a-f]{6} as 'carol' in group ${memberGid}\\.$`));
+});
+
+test("group_ops send triggers explicit mentions and merges body mentions", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const root = await setup({ hc, agentDir });
+	const childA = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "aaaa", PI_AGENT_NAME: "kid", PI_AGENT_DEPTH: "1" },
+	});
+	const childB = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "bbbb", PI_AGENT_NAME: "helper", PI_AGENT_DEPTH: "1" },
+	});
+	const outsider = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" },
+	});
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, { name: "群发送" });
+	await addMember(root.pi, gid, "aaaa", "A");
+	await addMember(root.pi, gid, "bbbb", "B");
+	for (const child of [childA, childB, outsider]) {
+		await child.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	}
+	await flush(20);
+
+	const sent = await groupTool(root.pi).execute(
+		"call",
+		{ action: "send", group: gid, message: "开场", mentions: ["aaaa", "bbbb"] },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(sent), `Sent to group ${gid}. Triggered aaaa, bbbb.`);
+	const doc1 = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.equal(doc1.head, 1);
+	assert.deepEqual(doc1.messages[0].mentions, ["aaaa", "bbbb"]);
+	assert.equal(doc1.messages[0].body, "开场");
+	await flush(20);
+	const chatA = groupMessages(childA.pi, GROUP_MESSAGE).at(-1)!;
+	assert.ok(chatA.content.includes('seq="1"'));
+	assert.ok(chatA.content.includes(`Reply with group_ops send using group="${gid}". Use mentions to trigger members.`));
+	assert.equal(groupMessages(childB.pi, GROUP_MESSAGE).length, 1);
+
+	// 去重、trim、自己 mention 自己忽略。
+	const deduped = await groupTool(root.pi).execute(
+		"call",
+		{ action: "send", group: gid, message: "补充", mentions: [" aaaa ", "aaaa", "5e6f70"] },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(deduped), `Sent to group ${gid}. Triggered aaaa.`);
+	const doc2 = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.deepEqual(doc2.messages.at(-1).mentions, ["aaaa"]);
+
+	// 显式 mentions 与正文 @ 合并去重。
+	const merged = await groupTool(root.pi).execute(
+		"call",
+		{ action: "send", group: gid, message: "请看 @bbbb", mentions: ["aaaa", "aaaa"] },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(merged), `Sent to group ${gid}. Triggered aaaa, bbbb.`);
+	const doc3 = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.deepEqual(doc3.messages.at(-1).mentions, ["aaaa", "bbbb"]);
+
+	// 显式 mentions 含非成员：报错且不写入消息。
+	const headBefore = doc3.head;
+	const badMention = await groupTool(root.pi).execute(
+		"call",
+		{ action: "send", group: gid, message: "bad", mentions: ["cccc"] },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(badMention), `Error: agent 'cccc' is not a member of group '${gid}'.`);
+	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).head, headBefore);
+
+	// 非成员不能发群消息；缺参错误。
+	const outsiderSend = await groupTool(outsider.pi).execute(
+		"call",
+		{ action: "send", group: gid, message: "hi" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(outsiderSend), `Error: you are not a member of group '${gid}'.`);
+	const noMessage = await groupTool(root.pi).execute(
+		"call",
+		{ action: "send", group: gid },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(noMessage), "Error: message is required for send.");
+	const noGroup = await groupTool(root.pi).execute(
+		"call",
+		{ action: "send", message: "x" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(noGroup), "Error: group is required for send.");
+
+	// 没有 mention 时结果明确写出 Triggered none。
+	const silent = await groupTool(root.pi).execute(
+		"call",
+		{ action: "send", group: gid, message: "安静" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(silent), `Sent to group ${gid}. Triggered none.`);
+});
+
+
+test("agent group spawn failure leaves no membership behind", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const root = await setup({ hc, agentDir });
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, {});
+	const before = structuredClone(hc.docs.get(groupDocName(gid))?.value);
+	hc.run = async () => {
+		throw new HcError("spawn_failed", "cannot start");
+	};
+	const failed = await root.pi.tools.get("agent")!.execute(
+		"call",
+		{ name: "alice", group: gid, role: "主持" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(failed), /^Error: /);
+	const after = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.deepEqual(after.members, (before as any).members);
+	assert.equal(after.owner, (before as any).owner);
+	assert.equal(after.rosterVersion, (before as any).rosterVersion);
+	assert.equal(hc.callsOf("kill").length, 0);
+});
+
+test("agent group spawn kills the new terminal if membership can no longer be added", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const root = await setup({ hc, agentDir });
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, {});
+	const originalRun = hc.run.bind(hc);
+	hc.run = async (params) => {
+		const result = await originalRun(params);
+		// 启动期间群被删除：子终端必须被回收。
+		await hc.docSet(groupDocName(gid), null, hc.docs.get(groupDocName(gid))!.version);
+		return result;
+	};
+	const failed = await root.pi.tools.get("agent")!.execute(
+		"call",
+		{ name: "alice", group: gid, role: "主持" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(failed), `Error: no group with id '${gid}'.`);
+	assert.equal(hc.callsOf("kill").length, 1);
+	assert.equal(hc.callsOf("kill")[0]!.params.terminal, "t10");
 });

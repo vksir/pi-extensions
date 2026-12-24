@@ -286,9 +286,9 @@ node --test 'tests/pi-bg.test.ts'
 
 三个工具（加一个群聊工具）：
 
-- `agent { prompt, name?, model?, thinking?, cwd?, resume?, destroy_time? }`：拉起子 agent，等 pi 就绪且 prompt 送达后返回 id / name，不等结果。`name` 是 hc 终端名（侧边栏显示），1–32 位 `[a-z0-9._-]`、活终端间唯一，非法或重名直接报错；省略用 agent id。`model` / `thinking` 省略时继承父 agent 当前值。`cwd` 是子 agent 的工作目录，相对路径按自己 cwd 解析，目录不存在就递归建；省略用自己的。答案不会自动回来：子 agent 要用 `agent_ops send` 发给你。`destroy_time` 控制空闲销毁（见下文），默认 180 秒，`0` 表示永不销毁。
-- `agent_ops { action, id?, message?, type? }`：`list`（只看得到自己、一级父、一级子、兄弟）、`send`（发给任意 agent 或群 id；发给群时 `type` 被忽略，正文里的 `@id` / `@name` 触发成员；发给 agent 时 `type` 取 `ask`（默认，要回）、`send`（不用回）或 `reply`（回答），不检查对方状态）、`kill`（只能结束自己的后代；先发 ctrl+d 请它自己退出，宽限内没走再硬杀）。派发规则见下。
-- `group_ops { action, group?, name?, id?, role? }`：群聊管理。`create` 建空群（记录建群者，不自动入群/当群主）；`add` / `remove` / `role` 管理成员与完整 role 文本，空群第一个进群的成员自动成为群主；`owner` 把群主指定给某个现有成员；`list` / `show` 查询；`delete` 删除。修改类动作允许群主或建群者调用，发群消息要求是群成员。
+- `agent { prompt?, group?, role?, name?, model?, thinking?, cwd?, resume?, destroy_time? }`：拉起子 agent，等 pi 就绪且 prompt 送达后返回 id / name，不等结果。`name` 是 hc 终端名（侧边栏显示），1–32 位 `[a-z0-9._-]`、活终端间唯一，非法或重名直接报错；省略用 agent id。`model` / `thinking` 省略时继承父 agent 当前值。`cwd` 是子 agent 的工作目录，相对路径按自己 cwd 解析，目录不存在就递归建；省略用自己的。带 `group`（可配 `role`）时直接启动为该群成员：不发送初始 prompt，不触发初始轮次，启动后停在 idle 并先收到完整管理信息，等群消息 mention 才开第一轮；`prompt` 与 `group` 不能同用，`group` / `role` 不能与 `resume` 同用。答案不会自动回来：子 agent 要用 `agent_ops send` 或 `group_ops send` 发给你。`destroy_time` 控制空闲销毁（见下文），默认 180 秒，`0` 表示永不销毁。
+- `agent_ops { action, id?, message?, type? }`：`list`（只看得到自己、一级父、一级子、兄弟）、`send`（发给任意 agent 或群 id；发给群时 `type` 被忽略，正文里的 `@id` / `@name` 触发成员；发给 agent 时 `type` 取 `ask`（默认，要回）、`send`（不用回）或 `reply`（回答），不检查对方状态）、`kill`（只能结束自己的后代；先发 ctrl+d 请它自己退出，宽限内没走再硬杀）。派发规则见下。群发更推荐使用 `group_ops send`。
+- `group_ops { action, group?, name?, id?, role?, join?, owner?, members?, message?, mentions? }`：群聊管理。`create` 建群并默认让建群者入群成为群主；`join:false` 可让建群者不入群，`owner` 指定初始群主（必须是最终成员），`members` 在建群时直接加入运行中的 agent id 列表；无群主时第一个成员成为群主。`add` / `remove` / `role` 管理成员与完整 role 文本；`owner` 把群主指定给某个现有成员；`send` 发群消息并用 `mentions`（成员 id 数组）显式触发成员（正文 `@id` / `@name` 解析也兼容并与 `mentions` 合并去重），结果明确返回 `Triggered ...` 或 `Triggered none.`；`list` / `show` 查询；`delete` 删除。修改类动作允许群主或建群者调用，发群消息要求是群成员。
 
 消息格式：
 
@@ -334,7 +334,7 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 群聊（同一 hc core 内）：
 
 - 群数据走 hc 文档：群 `gr.<gid>`、群索引 `gr.index`、成员状态 `gp.<agentId>`；群消息触发、管理信息更新和群通知复用 `am.<agentId>` 收件箱。被 `@` 的成员只收到自己游标之后的未读增量；管理信息（群 id、群主、自己的身份和完整成员表/role）在进群、加人、删人、改 role 时直接注入上下文，不折叠、不归档。
-- 群主必须是群成员；建群者不自动入群/当群主，第一个进群的成员默认成为群主，可用 `group_ops owner` 更换。群主终止（`session_shutdown(quit)` 或根 agent 切会话导致 id 变化）自动删除群；成员终止自动退群；成员在群期间不参与空闲销毁；仍在成员表但无 live 终端的成员被 `@` 时按 `pi-<id>` 自动 resume。所有成员停止且没有待处理 `@` 时给群主发一条群通知。
+- 群主必须是群成员；`group_ops create` 默认 `join:true`，建群者自动入群并成为群主；可传 `join:false` 保持群外，用 `owner` 指定群主、`members` 指定初始成员；未指定群主时第一个成员默认成为群主，可用 `group_ops owner` 更换。建群时可通过 `agent { group, role }` 直接启动群成员，成员初始为 idle（不跑初始 prompt），管理信息在首次被 mention 前已注入会话。群消息可用 `group_ops send` 的 `mentions` 显式触发，也可继续用 `agent_ops send` 配合正文 `@id` / `@name`。群主终止（`session_shutdown(quit)` 或根 agent 切会话导致 id 变化）自动删除群；成员终止自动退群；成员在群期间不参与空闲销毁；仍在成员表但无 live 终端的成员被 mention 时按 `pi-<id>` 自动 resume。所有成员停止且没有待处理 `@` 时给群主发一条群通知。
 - 群历史保留窗口按字节上限控制（默认 50 KiB，对齐 bash 的 50 KB）；超限时从最旧端整条消息移入 `~/.pi/agent/pi-herdr-agent/groups/<gid>.log`，绝不在消息中间截断；被触发成员看到截断提示和归档路径。群名只存文档/索引供人工查看，不进入模型可见文案。
 - 人工入口：`/group list`、`/group show <gid>`、`/group history <gid> [n]`、`/group export <gid>`（导出归档 + 保留窗口到系统 Temp 目录）。不提供用户侧建群/成员管理命令。
 
