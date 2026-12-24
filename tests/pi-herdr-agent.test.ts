@@ -3183,10 +3183,40 @@ test("hard-killing a member or the owner updates the group through terminal watc
 	assert.ok(!afterMemberGone.members.some((member: any) => member.id === "bbbb"));
 	assert.ok(afterMemberGone.members.some((member: any) => member.id === "aaaa"));
 
-	// 群主终端结束：成员 bbbb 的观察者删除整个群。
-	hc.terminals = hc.terminals.map((t) => (t.address === "t10" ? { ...t, state: "finished" as const } : t));
-	hc.emit("finished", "t10");
+	// 另起一个群验证「群主终端结束 → 在线成员观察者删群，且观察者自己收到 disbanded 通知」。
+	hc.terminals = [
+		...hc.terminals,
+		terminal({ address: "t12", name: "owner2", parent: "t4m", labels: { "pi.agent": "cccc" } }),
+		terminal({ address: "t13", name: "member2", parent: "t4m", labels: { "pi.agent": "dddd" } }),
+	];
+	const gid2 = await createGroup(root.pi, {});
+	await addMember(root.pi, gid2, "cccc");
+	await addMember(root.pi, gid2, "dddd");
+	const owner2 = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "cccc", PI_AGENT_DEPTH: "1" },
+	});
+	const member2 = await setup({
+		hc,
+		agentDir,
+		env: { PI_AGENT_ID: "dddd", PI_AGENT_DEPTH: "1" },
+	});
+	await owner2.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await member2.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	await flush(30);
+
+	hc.terminals = hc.terminals.map((t) => (t.address === "t12" ? { ...t, state: "finished" as const } : t));
+	hc.emit("finished", "t12");
 	await flush(50);
-	assert.equal(hc.docs.get(groupDocName(gid))?.value, null);
-	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid], undefined);
+	assert.equal(hc.docs.get(groupDocName(gid2))?.value, null);
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid2], undefined);
+	// 由成员观察者删除群时，观察者自己也要收到 disbanded 通知（不触发新轮）。
+	const disbanded = groupMessages(member2.pi, GROUP_NOTICE).find((entry) => entry.details.kind === "disbanded");
+	assert.ok(disbanded);
+	assert.match(disbanded.content, /The group owner stopped and the group was deleted\./);
+	assert.deepEqual(
+		member2.pi.messages.find((entry) => entry.message.customType === GROUP_NOTICE)?.options,
+		{ deliverAs: "steer", triggerTurn: false },
+	);
 });

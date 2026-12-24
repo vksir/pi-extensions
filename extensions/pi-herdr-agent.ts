@@ -1359,7 +1359,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					void syncGroupWatches();
 					return;
 				}
-				await deleteGroupInternal(groupId, group, true);
+				await deleteGroupInternal(groupId, group, true, true);
 			} else {
 				if (group.owner !== myId || !group.members.some((member) => member.id === targetId)) return;
 				const terminals = await listTerminals();
@@ -1538,7 +1538,12 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		return true;
 	};
 
-	const deleteGroupInternal = async (groupId: string, group: GroupDoc, notify: boolean): Promise<boolean> => {
+	const deleteGroupInternal = async (
+		groupId: string,
+		group: GroupDoc,
+		notify: boolean,
+		notifySelf = false,
+	): Promise<boolean> => {
 		const deleted = await deleteGroupDoc(hc, groupId);
 		if (!deleted) return false;
 		await updateGroupIndex(hc, (index) => {
@@ -1550,10 +1555,11 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		});
 		for (const member of group.members) {
 			await setMemberGroupState(hc, member.id, groupId, undefined).catch(() => undefined);
-			if (notify && member.id !== myId) {
+			if (notify && (notifySelf || member.id !== myId)) {
 				await enqueueInbox(member.id, formatGroupNoticeSignal(groupId, "disbanded")).catch((error) => {
 					appendNote(`could not notify ${member.id} of group deletion: ${errorMessage(error)}`);
 				});
+				if (member.id === myId) scheduleInboxDrain();
 			}
 		}
 		removeArchiveFile(group.archive?.path ?? archivePathForGroup(groupId));
