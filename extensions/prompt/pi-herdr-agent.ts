@@ -56,6 +56,12 @@ function changeElement(change: GroupChangeView): string[] {
 	return [open + ">", ...indent(change.role, 6), "    </change>"];
 }
 
+const GROUP_NOTICE_BODY = {
+	removed: "You were removed from this group.",
+	disbanded: "The group owner stopped and the group was deleted.",
+	idle: "All group members have stopped. No member is mentioned.",
+} as const;
+
 export const piHerdrAgentPrompt = {
 	// ─── 常驻·工具声明（每次请求随参数 schema 序列化） ───
 
@@ -98,7 +104,7 @@ export const piHerdrAgentPrompt = {
 			parameters: {
 				action: "One of: create, add, remove, role, owner, send, list, show, delete.",
 				group: "Group id. Required for add, remove, role, owner, send, show, and delete.",
-				name: "Group name for create. When add starts a new agent (id omitted), the new agent's name: 1-32 chars of a-z, 0-9, '.', '_' or '-', unique among running agents. Defaults to the agent id. Display only.",
+				name: "Group name for create, or display name for an agent started by add. Defaults to the agent id. Display only.",
 				id: "Agent id for add, remove, role, and owner.",
 				role: "A member's role on add and role. Free text. Omit on role to clear it.",
 				join: "Whether the creator joins on create. Defaults to true.",
@@ -331,7 +337,7 @@ export const piHerdrAgentPrompt = {
 		groupChat: (
 			groupId: string,
 			items: readonly { seq: number; from: string; name?: string; body: string }[],
-			options: { truncatedCount?: number; truncatedPath?: string } = {},
+			options: { truncatedCount?: number; truncatedPath?: string; notice?: "idle" } = {},
 		): string => {
 			const lines = [`<group_messages group="${attr(groupId)}">`];
 			if (options.truncatedCount && options.truncatedCount > 0 && options.truncatedPath) {
@@ -343,6 +349,11 @@ export const piHerdrAgentPrompt = {
 				lines.push(`  <group_message seq="${item.seq}" from="${attr(item.from)}">`);
 				if (item.body) lines.push(...indent(item.body, 4));
 				lines.push("  </group_message>");
+			}
+			if (options.notice) {
+				lines.push(`  <group_notice kind="${options.notice}">`);
+				lines.push(`    ${GROUP_NOTICE_BODY[options.notice]}`);
+				lines.push("  </group_notice>");
 			}
 			lines.push("  <note>");
 			lines.push(`    Reply with group_ops send using group="${attr(groupId)}".`);
@@ -378,14 +389,9 @@ export const piHerdrAgentPrompt = {
 
 		/** 群通知：被移除、群解散、全员停止且无人被 @。 */
 		groupNotice: (groupId: string, kind: "removed" | "disbanded" | "idle"): string => {
-			const body = {
-				removed: "You were removed from this group.",
-				disbanded: "The group owner stopped and the group was deleted.",
-				idle: "All group members have stopped. No member is mentioned.",
-			}[kind];
 			return [
 				`<group_notice group="${attr(groupId)}" kind="${kind}">`,
-				`  ${body}`,
+				`  ${GROUP_NOTICE_BODY[kind]}`,
 				"</group_notice>",
 			].join("\n");
 		},

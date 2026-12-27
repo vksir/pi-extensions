@@ -2607,10 +2607,13 @@ test("group id and mention parsing pure helpers", () => {
 	const members = [
 		{ id: "aaaa", name: "kid", role: "role a" },
 		{ id: "bbbb", name: "helper" },
+		{ id: "cccc", name: "老张" },
 	];
 	assert.deepEqual(parseGroupMentions("@kid @bbbb", members, "aaaa"), ["bbbb"]);
 	assert.deepEqual(parseGroupMentions("@aaaa @kid @missing", members, "aaaa"), []);
 	assert.deepEqual(parseGroupMentions("@kid hello @KID", members, "bbbb"), ["aaaa"]);
+	assert.deepEqual(parseGroupMentions("请 @老张 看一下，谢谢", members, "aaaa"), ["cccc"]);
+	assert.deepEqual(parseGroupMentions("@老张，出来", members, "aaaa"), ["cccc"]);
 	assert.equal(normalizeGroupHistoryMaxBytes(undefined), 51200);
 	assert.equal(normalizeGroupHistoryMaxBytes(0), 51200);
 	assert.equal(normalizeGroupHistoryMaxBytes(200), 200);
@@ -3012,15 +3015,17 @@ test("quiet group notifies owner once when all members stop with no pending ment
 	await flush(60);
 	await pi.emit("agent_settled", { type: "agent_settled" }, context());
 	await flush(60);
-	const notices = groupMessages(pi, GROUP_NOTICE);
+	const notices = groupMessages(pi, GROUP_MESSAGE);
 	assert.equal(notices.length, 1);
-	assert.equal(notices[0]!.details.kind, "idle");
+	assert.equal((notices[0]!.details as any).notice, "idle");
+	assert.match(notices[0]!.content, /<group_notice kind="idle">/);
 	assert.match(notices[0]!.content, /All group members have stopped\. No member is mentioned\./);
+	assert.equal(groupMessages(pi, GROUP_NOTICE).length, 0);
 	assert.equal((hc.docs.get(groupDocName(gid))?.value as any).ownerNotifiedSeq, 1);
 
 	await pi.emit("agent_settled", { type: "agent_settled" }, context());
 	await flush(60);
-	assert.equal(groupMessages(pi, GROUP_NOTICE).length, 1);
+	assert.equal(groupMessages(pi, GROUP_MESSAGE).length, 1);
 });
 
 test("group_ops enforces creator/owner/member permissions and group send ignores type", async () => {
@@ -3283,8 +3288,7 @@ test("group_ops schema exposes create roster, send mentions, and add spawn param
 	]);
 	assert.match(schema.properties.join.description ?? "", /Defaults to true/);
 	assert.match(schema.properties.mentions.description ?? "", /mention on send/);
-	assert.match(schema.properties.name.description ?? "", /1-32 chars of a-z, 0-9/);
-	assert.match(schema.properties.name.description ?? "", /unique among running agents/);
+	assert.match(schema.properties.name.description ?? "", /display name for an agent started by add/);
 	assert.match(schema.properties.model.description ?? "", /started by add/);
 	assert.match(schema.properties.thinking.description ?? "", /started by add/);
 	assert.match(schema.properties.destroy_time.description ?? "", /started by add/);
@@ -3524,6 +3528,36 @@ test("group_ops add without id starts an idle member with spawn options and fall
 		context(),
 	);
 	assert.equal(toolResultText(rootExisting), `Error: agent 'cccc' is not running.`);
+});
+
+test("group_ops add accepts non-ASCII display names and derives a valid terminal name", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const root = await setup({ hc, agentDir });
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, { join: false });
+
+	const added = await groupTool(root.pi).execute(
+		"call",
+		{ action: "add", group: gid, name: "老张", role: "主持" },
+		undefined,
+		undefined,
+		context(),
+	);
+	const text = toolResultText(added);
+	assert.match(text, new RegExp(`^Added [0-9a-f]{6} to group ${gid}\\.`));
+	const id = String(added.details.id);
+	assert.equal(added.details.name, "老张");
+	const run = hc.callsOf("run").at(-1)!.params;
+	const argv = run.argv as string[];
+	assert.equal(argv[argv.indexOf("--name") + 1], "老张");
+	assert.equal(run.name, id, "纯中文显示名推导不出 ASCII 终端名时退回 agent id");
+	assert.equal(run.env.PI_AGENT_NAME, "老张");
+	const doc = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.equal(doc.members.find((member: any) => member.id === id).name, "老张");
+	assert.deepEqual(parseGroupMentions("请 @老张 看一下", doc.members, "other"), [id]);
 });
 
 test("group_ops add spawn failure leaves no membership behind and kills the terminal if the group vanishes", async () => {
@@ -3888,28 +3922,27 @@ test("idle notice injects unread group history to the owner before the notice", 
 	await flush(60);
 	await childA.pi.emit("agent_settled", { type: "agent_settled" }, context());
 	await waitUntil(() =>
-		root.pi.messages.some((entry) => entry.message.customType === GROUP_NOTICE),
+		groupMessages(root.pi, GROUP_MESSAGE).some((entry) => (entry.details as any).notice === "idle"),
 	);
 	await flush(60);
-	const rootMsgs = root.pi.messages.filter((entry) =>
-		[GROUP_MESSAGE, GROUP_NOTICE].includes(String(entry.message.customType)),
+	const chats = groupMessages(root.pi, GROUP_MESSAGE);
+	assert.equal(chats.length, 1, "history and idle notice should be one merged card");
+	const chat = chats[0]!;
+	assert.ok(chat.content.includes("成员发出的历史消息"));
+	assert.ok(!chat.content.includes("群主自己的开场"));
+	assert.ok(chat.content.includes(`<group_messages group="${gid}">`));
+	assert.ok(chat.content.includes('<group_notice kind="idle">'));
+	assert.ok(chat.content.includes("All group members have stopped. No member is mentioned."));
+	assert.equal((chat.details as any).notice, "idle");
+	assert.equal((chat.details as any).you.id, "5e6f70");
+	assert.equal(groupMessages(root.pi, GROUP_NOTICE).length, 0);
+	assert.deepEqual(
+		root.pi.messages.find((entry) => entry.message.customType === GROUP_MESSAGE)?.options,
+		{ deliverAs: "followUp", triggerTurn: true },
 	);
-	const chatIndex = rootMsgs.findIndex((entry) => entry.message.customType === GROUP_MESSAGE);
-	const noticeIndex = rootMsgs.findIndex((entry) => entry.message.customType === GROUP_NOTICE);
-	assert.ok(chatIndex >= 0, "owner did not receive unread group history");
-	assert.ok(noticeIndex > chatIndex, "idle notice should follow unread history");
-	const chat = rootMsgs[chatIndex]!;
-	assert.ok(String(chat.message.content).includes("成员发出的历史消息"));
-	assert.ok(!String(chat.message.content).includes("群主自己的开场"));
-	assert.ok(String(chat.message.content).includes(`<group_messages group="${gid}">`));
-	const notice = rootMsgs[noticeIndex]!;
-	assert.equal((notice.message.details as any).kind, "idle");
-	assert.equal((notice.message.details as any).groupName, "静默测试");
-	assert.deepEqual(chat.options, { deliverAs: "followUp", triggerTurn: false });
-	assert.deepEqual(notice.options, { deliverAs: "followUp", triggerTurn: true });
 	const gp = hc.docs.get(memberStateDocName("5e6f70"))?.value as any;
 	assert.equal(gp.groups[gid].seenSeq, 2);
-	assert.ok(!rootMsgs.some((entry) => String(entry.message.content).includes("静默测试")));
+	assert.ok(!chats.some((entry) => entry.content.includes("静默测试")));
 });
 
 
@@ -3932,7 +3965,7 @@ test("group TUI call lines prioritize targets, collapse names, and show ids when
 	)
 		.render(120)
 		.map((line) => line.trim());
-	assert.equal(sendCall[0], "group_ops send @alice @bob · 方案评审");
+	assert.equal(sendCall[0], "group_ops send [@alice @bob] · 方案评审");
 	assert.ok(sendCall.some((line) => line === "hello"));
 
 	const sendExpanded = createGroupOpsRenderCall(resolveGroupName, resolveName)(
@@ -3942,7 +3975,7 @@ test("group TUI call lines prioritize targets, collapse names, and show ids when
 	)
 		.render(120)
 		.map((line) => line.trim());
-	assert.equal(sendExpanded[0], "group_ops send @alice (aaaa) @bob (bbbb) · 方案评审 (g12345)");
+	assert.equal(sendExpanded[0], "group_ops send [@alice (aaaa) @bob (bbbb)] · 方案评审 (g12345)");
 
 	const addCall = createGroupOpsRenderCall(resolveGroupName, resolveName)(
 		{ action: "add", group: "g12345", id: "aaaa" },
@@ -4002,7 +4035,7 @@ test("group TUI call lines prioritize targets, collapse names, and show ids when
 	assert.ok(otherLine.includes("Added aaaa to group g12345."));
 });
 
-test("group message TUI shows seq first, direction sender -> mention targets, owner badge, and collapse ids", () => {
+test("group message TUI emphasizes senders and @you targets, merges idle notice, and collapses ids", () => {
 	const theme: any = {
 		fg: (_token: string, text: string) => text,
 		bg: (_token: string, text: string) => text,
@@ -4016,6 +4049,7 @@ test("group message TUI shows seq first, direction sender -> mention targets, ow
 			groupId: "g12345",
 			groupName: "方案评审",
 			owner: "aaaa",
+			you: { id: "bbbb", name: "bob" },
 			members: [
 				{ id: "aaaa", name: "alice" },
 				{ id: "bbbb", name: "bob" },
@@ -4024,6 +4058,7 @@ test("group message TUI shows seq first, direction sender -> mention targets, ow
 				{ seq: 2, from: "aaaa", name: "alice", at: 0, body: "先做接口", mentions: ["bbbb"] },
 				{ seq: 3, from: "bbbb", name: "bob", at: 0, body: "同意", mentions: [] },
 			],
+			notice: "idle",
 		},
 	};
 	const card = groupMessageRenderer(
@@ -4032,9 +4067,12 @@ test("group message TUI shows seq first, direction sender -> mention targets, ow
 		theme as any,
 	)!;
 	const lines = card.render(120).map((line) => line.trim());
-	assert.ok(lines.some((line) => line.includes("group_message") && line.includes("方案评审") && !line.includes("(g12345)")), lines.join("\n"));
-	assert.ok(lines.includes("#2  alice · owner → @bob"), lines.join("\n"));
+	const header = lines.find((line) => line.includes("group_message")) ?? "";
+	assert.ok(header.includes("alice → @you") && header.includes("bob") && header.includes("2 new"), lines.join("\n"));
+	assert.ok(!header.includes("方案评审") && !header.includes("g12345"), header);
+	assert.ok(lines.includes("#2  alice · owner → @you"), lines.join("\n"));
 	assert.ok(lines.includes("#3  bob → (no mention)"), lines.join("\n"));
+	assert.ok(lines.includes("All group members have stopped. No member is mentioned."), lines.join("\n"));
 	assert.ok(!lines.some((line) => line.includes("<group_message")), lines.join("\n"));
 
 	const expandedCard = groupMessageRenderer(
@@ -4043,9 +4081,31 @@ test("group message TUI shows seq first, direction sender -> mention targets, ow
 		theme as any,
 	)!;
 	const expandedLines = expandedCard.render(120).map((line) => line.trim());
-	assert.ok(expandedLines.some((line) => line.includes("group_message") && line.includes("方案评审 (g12345)")), expandedLines.join("\n"));
-	assert.ok(expandedLines.includes("#2  alice (aaaa) · owner → @bob (bbbb)"), expandedLines.join("\n"));
+	const expandedHeader = expandedLines.find((line) => line.includes("group_message")) ?? "";
+	assert.ok(expandedHeader.includes("alice (aaaa) → @you") && expandedHeader.includes("bob (bbbb)"), expandedLines.join("\n"));
+	assert.ok(expandedLines.includes("#2  alice (aaaa) · owner → @you"), expandedLines.join("\n"));
 	assert.ok(expandedLines.includes("#3  bob (bbbb) → (no mention)"), expandedLines.join("\n"));
+
+	// 群主 idle 合并卡：没有 mention 时头行列出所有发送方，不显示群名。
+	const idleCard = groupMessageRenderer(
+		{
+			...message,
+			details: {
+				...message.details,
+				you: { id: "aaaa", name: "alice" },
+				messages: [
+					{ seq: 2, from: "aaaa", name: "alice", at: 0, body: "开场", mentions: [] },
+					{ seq: 3, from: "bbbb", name: "bob", at: 0, body: "回复", mentions: [] },
+				],
+				notice: "idle",
+			},
+		} as any,
+		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
+		theme as any,
+	)!;
+	const idleHeader = idleCard.render(120).map((line) => line.trim()).find((line) => line.includes("group_message")) ?? "";
+	assert.ok(idleHeader.includes("alice, bob") && idleHeader.includes("2 new"), idleHeader);
+	assert.ok(!idleHeader.includes("方案评审"), idleHeader);
 
 	const managementData = {
 		customType: GROUP_MANAGEMENT,

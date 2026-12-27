@@ -25,9 +25,9 @@
 | `lib/tui/bg-info.ts` | `/bg` 与 `/bg show` 的后台任务卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/extension-setting.ts` | `/extension-setting` 的设置面板（编辑器位置的 dialog，仿内置 `/settings`；`ctx.ui.custom`） |
 | `lib/tui/note.ts` | transcript 里的单行备注（entry 渲染器） |
-| `lib/tui/group-message.ts` | 群聊未读消息卡片（`#seq 发送方 → @目标` 方向 + owner；折叠只显示 name，展开附 id） |
+| `lib/tui/group-message.ts` | 群聊未读消息卡片（头行突出谁发消息/谁 @ 自己，正文 `#seq 发送方 → @目标`；idle 通知合并在卡片末尾；折叠只显示 name，展开附 id） |
 | `lib/tui/group-management.ts` | 群管理信息卡片（变更动作列表 + 完整成员表/role + owner；无箭头，折叠只显示 name，展开附 id） |
-| `lib/tui/group-notice.ts` | 群通知卡片（被移除 / 群解散 / 全员停止） |
+| `lib/tui/group-notice.ts` | 群通知卡片（被移除 / 群解散；idle 已合并进 `group-message`） |
 | `lib/tui/group-ops.ts` | `group_ops` 工具调用行与结果行（send 先列 mentions 目标、群名作 `dim` 次级信息；折叠只显示 name，展开附 id；send 成功结果隐藏） |
 | `lib/tui/group-command.ts` | `/group [list]` / `show` / `history` / `export` 树卡片输出（分段着色 + 右侧对齐） |
 

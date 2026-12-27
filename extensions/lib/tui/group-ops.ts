@@ -7,16 +7,16 @@
  *   group_ops create 方案评审
  *   group_ops add thinker · 方案评审
  *   group_ops role thinker · 方案评审
- *   group_ops send @thinker @skeptic · 方案评审
+ *   group_ops send [@thinker @skeptic] · 方案评审
  *   hello everyone
  *   … (1 more line, ctrl+o to expand)
  *
  * 展开（ctrl+o）后代理与群都附 id：
  *
- *   group_ops send @thinker (10d219) @skeptic (e8033d) · 方案评审 (ga18b8)
+ *   group_ops send [@thinker (10d219) @skeptic (e8033d)] · 方案评审 (ga18b8)
  *
- * 头行：工具名 `group_ops` 白色加粗，动作与目标 `muted`；send 先列要发给谁（mentions），
- * 群聊作为次级目标放在后面用 `dim`，不是主视觉。折叠只显示 name（无 name 显示 id），
+ * 头行：工具名 `group_ops` 白色加粗，动作与目标 `muted`；send 先用 `[...]` 把要发给谁
+ * （mentions）包成一组放在前面，群聊作为次级目标放在后面用 `dim`，不是主视觉。折叠只显示 name（无 name 显示 id），
  * 展开显示 `name (id)`。role / send 正文 `muted` 折叠预览。`group_ops send` 成功的结果行不显示
  * （调用行已列出 mentions 与正文），出错仍用 `error` 显示结果文本；其余动作结果行用 `muted`。
  */
@@ -71,7 +71,7 @@ export function createGroupOpsRenderCall(
 		if (args.action === "send") {
 			const mentions = args.mentions ?? [];
 			if (mentions.length > 0) {
-				primary = mentions.map((id) => `@${agentText(id)}`).join(" ");
+				primary = `[${mentions.map((id) => `@${agentText(id)}`).join(" ")}]`;
 			}
 		} else if (args.action === "create") {
 			primary = args.name;

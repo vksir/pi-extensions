@@ -276,9 +276,9 @@ _Avoid_: admin、创建者、群管理员
 _Avoid_: 群配置、roster 快照、成员列表（指代不清时用全称）
 
 **群消息 (group message)**：
-群聊里的一条发言（seq、发送方 id/名称、时间、正文、mentions）。可用 `group_ops send` 的 `mentions` 指定触发成员，也兼容正文 `@id` / `@name`；只有被 mention 的成员才会被触发并收到自己游标之后的未读增量（含未读的普通群消息）；历史超过 `groupHistoryMaxBytes`（默认 50 KiB）时从最旧端整条移入 `pi-herdr-agent/groups/<gid>.log` 归档文件，保留最新消息。
+群聊里的一条发言（seq、发送方 id/名称、时间、正文、mentions）。可用 `group_ops send` 的 `mentions` 指定触发成员，也兼容正文 `@id` / `@name`（name 支持中文等非 ASCII 显示名）；只有被 mention 的成员才会被触发并收到自己游标之后的未读增量（含未读的普通群消息）；历史超过 `groupHistoryMaxBytes`（默认 50 KiB）时从最旧端整条移入 `pi-herdr-agent/groups/<gid>.log` 归档文件，保留最新消息。
 _Avoid_: 群聊记录、chat log
 
 **静默通知 (quiet notice)**：
-群内所有成员都停止轮次、没有待处理 `@` 且 `head > ownerNotifiedSeq` 时发给群主的一条 `kind="idle"` 群通知；同一 head 只通知一次。通知触发群主轮次前，先把群主游标之后的未读成员消息（过滤自己）静默注入其上下文，保证顺序是历史 → 通知 → 回复。
+群内所有成员都停止轮次、没有待处理 `@` 且 `head > ownerNotifiedSeq` 时发给群主的一条 `kind="idle"` 群通知；同一 head 只通知一次。TUI 不再单独发 `group_notice` 卡片，而是合并在群主的 `group_message` 卡片末尾一条，并把群主游标之后的未读成员消息（过滤自己）一起注入上下文，触发群主一轮（历史 → notice → 回复）。
 _Avoid_: 空闲提醒、idle 通知

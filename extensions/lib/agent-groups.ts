@@ -140,6 +140,10 @@ export interface GroupChatDetails {
 	owner?: string;
 	/** 成员表，供 TUI 把 mention id 解析成 `name (id)`；不进入模型可见文案。 */
 	members?: GroupMember[];
+	/** 当前 agent 自己，供 TUI 判断谁 @ 了自己（`youId` 只用于 TUI）。 */
+	you?: { id: string; name?: string };
+	/** 合并进卡片的 idle 群通知（TUI 在卡片里多显示一条）。 */
+	notice?: "idle";
 	messages: GroupMessage[];
 	truncated?: { count: number; path: string };
 }
@@ -534,7 +538,7 @@ export async function setMemberGroupState(
 
 // ─── mentions ───
 
-const MENTION_PATTERN = /@([A-Za-z0-9._-]{1,32})/g;
+const MENTION_PATTERN = /@([^\s@<>"'，。！？、；：,.!?;:()（）\[\]【】]+)/gu;
 
 /**
  * 从消息正文解析 mentions：`@id` 或 `@name`，只认当前成员表中的成员，排除发送者自己。
@@ -784,7 +788,12 @@ export async function clearPendingMentions(
  * 构造被 @ 触发时注入的未读增量卡片：只取 seq > seenSeq 的群消息（过滤自己）；
  * 若游标落在归档范围之前，附带截断条数和归档路径。返回下一次游标（group.head）。
  */
-export function buildGroupChat(group: GroupDoc, seenSeq: number, selfId: string): {
+export function buildGroupChat(
+	group: GroupDoc,
+	seenSeq: number,
+	selfId: string,
+	options: { notice?: "idle" } = {},
+): {
 	content: string;
 	details: GroupChatDetails;
 	unread: GroupMessage[];
@@ -796,7 +805,9 @@ export function buildGroupChat(group: GroupDoc, seenSeq: number, selfId: string)
 		omitted > 0 && group.archive ? { count: omitted, path: group.archive.path } : undefined;
 	const content = piHerdrAgentPrompt.messages.groupChat(group.id, unread, {
 		...(truncated ? { truncatedCount: truncated.count, truncatedPath: truncated.path } : {}),
+		...(options.notice ? { notice: options.notice } : {}),
 	});
+	const self = group.members.find((member) => member.id === selfId);
 	return {
 		content,
 		details: {
@@ -804,6 +815,8 @@ export function buildGroupChat(group: GroupDoc, seenSeq: number, selfId: string)
 			...(group.name ? { groupName: group.name } : {}),
 			...(group.owner ? { owner: group.owner } : {}),
 			members: group.members.map((member) => ({ ...member })),
+			you: { id: selfId, ...(self?.name ? { name: self.name } : {}) },
+			...(options.notice ? { notice: options.notice } : {}),
 			messages: unread,
 			...(truncated ? { truncated } : {}),
 		},

@@ -4,12 +4,12 @@
  * 展示位置：对话流里一张独立的卡片，用于被移出群、群解散、全员停止通知。
  * 效果（折叠）：
  *
- *   group_notice  ← 方案评审 · idle
+ *   group_notice  方案评审 · removed
  *   All members have stopped. No one is mentioned.
  *
  * 展开（ctrl+o）时群名附 id：`方案评审 (g1a2b3)`。不折叠；整块铺 `customMessageBg`，
- * 头行标签 `toolTitle` 加粗，群名/kind 与正文 `muted`/`dim`。卡片正文用可读的说明句子，
- * 不直接展示模型看到的 XML。
+ * 头行标签 `toolTitle` 加粗，群名/kind 与正文 `muted`/`dim`。头行不用箭头（没有人看的方向）。
+ * 只用于 removed / disbanded；idle 通知合并进 group_message 卡片末尾。
  */
 
 import type { MessageRenderer } from "@earendil-works/pi-coding-agent";
@@ -29,7 +29,7 @@ export const groupNoticeRenderer: MessageRenderer<GroupNoticeDetails> = (message
 	const label = theme.fg("toolTitle", theme.bold("group_notice"));
 	box.addChild(
 		new Text(
-			`${label}  ${theme.fg("muted", `← ${groupLabel(gid, details?.groupName, Boolean(options.expanded))}`)}${theme.fg("dim", ` · ${kind}`)}`,
+			`${label}  ${theme.fg("muted", groupLabel(gid, details?.groupName, Boolean(options.expanded)))}${theme.fg("dim", ` · ${kind}`)}`,
 			0,
 			0,
 		),

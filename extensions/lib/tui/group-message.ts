@@ -1,44 +1,56 @@
 /**
  * 群聊未读消息卡片 —— transcript 里的自定义消息（`pi.sendMessage` + `registerMessageRenderer`）。
  *
- * 展示位置：对话流里一张独立的卡片，和 agent_message 卡片同级。默认折叠只显示 name
- * （无 name 显示 id），展开显示 `name (id)`；群名同理。
- * 效果（折叠）：
+ * 展示位置：对话流里一张独立的卡片，和 agent_message 卡片同级。
+ * 头行不显示群名，突出「谁发消息 / 谁 @ 了自己」；正文每行按 `#seq 发送方 → 目标` 展示方向；
+ * 全员停止的 idle 通知合并成卡片末尾一条，不再单独发 group_notice。
+ * 默认折叠只显示 name（无 name 显示 id），展开显示 `name (id)`。
+ * 效果（折叠，群主 idle 合并卡）：
  *
- *   group_message  ← 方案评审 · 2 new
- *     #12  alice · owner → @bob
- *       先做接口拆分。
- *     #13  bob → @alice
- *       同意，但要补并发保护。
+ *   group_message  lao-zhang, xiao-li · 2 new
+ *     #2  lao-zhang → (no mention)
+ *       这条线我觉得不是"好不好划"的问题……
+ *     #12  xiao-li → @you
+ *       同意，补一个边界。
+ *     All group members have stopped. No member is mentioned.
  *   … 2 more lines · ctrl+o
  *
- * 展开：点击卡片或 ctrl+o 显示每条消息的来源、序号、mention 与完整正文，并附群/成员 id，
- * 如 `#12  alice (aaaa) · owner → @bob (bbbb)`。
- * 头行标签 `toolTitle` 加粗，群名/发送方 `agentLabel` 与正文 `muted`，owner 徽标 `accent`，
- * 序号/mention/截断提示 `dim`；整块铺 `customMessageBg`。模型看到的仍是 XML，卡片只是 TUI 视图。
+ * 触发卡（有人 @ 自己）头行是 `group_message  alice → @you · 1 new`，正文对应
+ * `#5  alice → @you`。展开：点击卡片或 ctrl+o 显示 id，如 `alice (aaaa) → @you`。
+ * 头行标签 `toolTitle` 加粗，发送方/正文 `muted`，owner 徽标与 `→ @you` `accent`，
+ * 序号 / `(no mention)` / 截断 / notice 行 `dim`；整块铺 `customMessageBg`。
  */
 
 import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import type { GroupChatDetails } from "../agent-groups.ts";
 import { clickableCard } from "./click-expand.ts";
-import { agentLabel, groupLabel } from "./names.ts";
+import { agentLabel } from "./names.ts";
 
 /** 自定义消息类型。 */
 export const GROUP_MESSAGE = "pi-herdr-agent:group";
 
 const COLLAPSED_LINES = 6;
 
-function buildCard(theme: Theme, head: string, lines: string[], expanded: boolean, hint: string): Box {
+function buildCard(
+	theme: Theme,
+	head: string,
+	lines: string[],
+	noticeLine: string | undefined,
+	expanded: boolean,
+	hint: string,
+): Box {
 	const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
 	box.addChild(new Text(head, 0, 0));
-	if (lines.length === 0) return box;
-	const collapsed = !expanded && lines.length > COLLAPSED_LINES;
-	const shown = collapsed ? lines.slice(0, COLLAPSED_LINES) : lines;
-	box.addChild(new Text(shown.join("\n"), 0, 0));
-	if (collapsed) {
-		box.addChild(new Text(theme.fg("dim", `… ${lines.length - COLLAPSED_LINES} more lines · ${hint}`), 0, 0));
+	if (lines.length > 0) {
+		const collapsed = !expanded && lines.length > COLLAPSED_LINES;
+		const shown = collapsed ? lines.slice(0, COLLAPSED_LINES) : lines;
+		box.addChild(new Text(shown.join("\n"), 0, 0));
+		if (collapsed) {
+			box.addChild(new Text(theme.fg("dim", `… ${lines.length - COLLAPSED_LINES} more lines · ${hint}`), 0, 0));
+		}
 	}
+	if (noticeLine) box.addChild(new Text(noticeLine, 0, 0));
 	return box;
 }
 
@@ -48,46 +60,73 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 	const hint = options.keyHint("app.tools.expand", "to expand");
 
 	const build = (expanded: boolean) => {
-		const gid = details?.groupId ?? "?";
-		const messages = details?.messages;
-		const count = messages?.length ?? 0;
+		const messages = details?.messages ?? [];
+		const count = messages.length;
+		const selfId = details?.you?.id;
+		const nameById = new Map<string, string | undefined>();
+		for (const member of details?.members ?? []) nameById.set(member.id, member.name);
+		for (const item of messages) if (item.name) nameById.set(item.from, item.name);
+		if (details?.you) nameById.set(details.you.id, details.you.name);
+
+		const senderIds: string[] = [];
+		const mentionerIds = new Set<string>();
+		for (const item of messages) {
+			if (!senderIds.includes(item.from)) senderIds.push(item.from);
+			if (selfId && item.mentions.includes(selfId)) mentionerIds.add(item.from);
+		}
+		const senderText = (id: string) =>
+			theme.fg("muted", agentLabel(id, nameById.get(id), expanded));
+		const mentioners = senderIds.filter((id) => mentionerIds.has(id));
+		const others = senderIds.filter((id) => !mentionerIds.has(id));
+		const summaryParts: string[] = [];
+		if (mentioners.length > 0) {
+			summaryParts.push(
+				`${mentioners.map(senderText).join(", ")}${theme.fg("accent", " → @you")}`,
+			);
+		}
+		if (others.length > 0) summaryParts.push(others.map(senderText).join(", "));
+		const summary = summaryParts.length > 0 ? `  ${summaryParts.join(theme.fg("dim", " · "))}` : "";
 		const suffix = count > 0 ? ` · ${count} new` : "";
 		const head =
-			`${theme.fg("toolTitle", theme.bold("group_message"))}  ` +
-			`${theme.fg("muted", `← ${groupLabel(gid, details?.groupName, expanded)}`)}${theme.fg("dim", suffix)}`;
+			`${theme.fg("toolTitle", theme.bold("group_message"))}` +
+			`${summary}${theme.fg("dim", suffix)}`;
+
 		const lines: string[] = [];
-		if (messages && messages.length > 0) {
-			if (details?.truncated && details.truncated.count > 0) {
-				lines.push(
-					theme.fg("dim", `  … ${details.truncated.count} earlier messages archived at ${details.truncated.path}`),
-				);
-			}
-			const nameById = new Map((details?.members ?? []).map((member) => [member.id, member.name]));
-			for (const item of messages) {
-				const owner = details?.owner && item.from === details.owner ? theme.fg("accent", " · owner") : "";
-				const targets =
-					item.mentions.length > 0
-						? theme.fg(
-								"muted",
-								item.mentions
-									.map((id) => `@${agentLabel(id, nameById.get(id), expanded)}`)
-									.join(", "),
+		if (details?.truncated && details.truncated.count > 0) {
+			lines.push(
+				theme.fg("dim", `  … ${details.truncated.count} earlier messages archived at ${details.truncated.path}`),
+			);
+		}
+		for (const item of messages) {
+			const owner = details?.owner && item.from === details.owner ? theme.fg("accent", " · owner") : "";
+			const targets =
+				item.mentions.length > 0
+					? item.mentions
+							.map((id) =>
+								id === selfId
+									? theme.fg("accent", "@you")
+									: theme.fg("muted", `@${agentLabel(id, nameById.get(id), expanded)}`),
 							)
-						: theme.fg("dim", "(no mention)");
-				lines.push(
-					`  ${theme.fg("dim", `#${item.seq}`)}  ${theme.fg("muted", agentLabel(item.from, item.name, expanded))}${owner}${theme.fg("accent", " → ")}${targets}`,
-				);
-				for (const bodyLine of item.body ? item.body.split("\n") : []) {
-					lines.push(theme.fg("muted", `    ${bodyLine}`));
-				}
+							.join(theme.fg("dim", ", "))
+					: theme.fg("dim", "(no mention)");
+			lines.push(
+				`  ${theme.fg("dim", `#${item.seq}`)}  ${senderText(item.from)}${owner}${theme.fg("accent", " → ")}${targets}`,
+			);
+			for (const bodyLine of item.body ? item.body.split("\n") : []) {
+				lines.push(theme.fg("muted", `    ${bodyLine}`));
 			}
-		} else {
+		}
+		if (lines.length === 0) {
 			const content = typeof message.content === "string" ? message.content : "";
 			for (const line of content ? content.split("\n") : []) {
 				lines.push(theme.fg("muted", line));
 			}
 		}
-		return buildCard(theme, head, lines, expanded, hint);
+		const noticeLine =
+			details?.notice === "idle"
+				? theme.fg("dim", "  All group members have stopped. No member is mentioned.")
+				: undefined;
+		return buildCard(theme, head, lines, noticeLine, expanded, hint);
 	};
 
 	return clickableCard(message, options.expanded, build);

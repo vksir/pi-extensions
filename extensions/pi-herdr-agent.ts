@@ -186,7 +186,7 @@ const DEFAULT_DESTROY_TIME_S = 180;
 const DESTROY_TICK_S = 30;
 
 /** 群管理信息合并窗口（毫秒）：窗口内的多次成员/角色/群主变更合成一张卡片。 */
-const DEFAULT_GROUP_MANAGEMENT_DEBOUNCE_MS = 1500;
+const DEFAULT_GROUP_MANAGEMENT_DEBOUNCE_MS = 5000;
 
 /** 群文档里最多保留的管理变更日志条数。 */
 const GROUP_CHANGES_LIMIT = 100;
@@ -366,13 +366,18 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	 * 查不到就只显示 id（渲染是同步的，不能为了一行头部再去打一次 I/O）。
 	 */
 	const knownNames = new Map<string, string>();
+	const knownMemberNames = new Map<string, string>();
 	const knownGroupNames = new Map<string, string>();
 	const rememberGroup = (group: GroupDoc | undefined): void => {
 		if (!group) return;
 		const name = group.name?.trim();
 		if (name) knownGroupNames.set(group.id, name);
 		for (const member of group.members) {
-			if (member.name?.trim()) knownNames.set(member.id, member.name.trim());
+			const memberName = member.name?.trim();
+			if (memberName) {
+				knownMemberNames.set(member.id, memberName);
+				knownNames.set(member.id, memberName);
+			}
 		}
 	};
 	const resolveGroupName = (id: string): string | undefined => knownGroupNames.get(id);
@@ -383,7 +388,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			if (id && name) knownNames.set(id, name);
 		}
 	};
-	const resolveName = (id: string): string | undefined => knownNames.get(id);
+	const resolveName = (id: string): string | undefined => knownMemberNames.get(id) ?? knownNames.get(id);
 
 	/** `hc.list()` 的统一入口：顺手刷新名字缓存；同一刻的多次读取共用一次调用。 */
 	let listInFlight: Promise<HcTerminal[]> | undefined;
@@ -1481,37 +1486,28 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				sendGroupNoticeMessage(groupId, kind, { groupName: group?.name });
 				return true;
 			}
-			// 全员停止通知：先把群主游标之后的未读成员消息补进上下文（历史 → 通知 → 回复），
-			// 否则群员不带 mention 的回复群主永远看不到；群消息仍用 followUp，忙时排到当前轮结束后。
+			// 全员停止：未读成员历史 + idle 通知合成一张 group_message 卡片（内嵌一条 notice 行），
+			// 用 triggerTurn 触发群主一轮；忙时 followUp 排到当前轮结束后。
 			const { group } = await readGroupWithName(groupId);
-			let chatSent = false;
 			if (group && group.members.some((member) => member.id === myId)) {
 				if (!(await flushGroupManagement(groupId))) return false;
 				const { state } = await readAgentGroupState(hc, myId);
 				const entry = state.groups[groupId] ?? { seenSeq: 0, rosterVersion: 0 };
-				const built = group.head > entry.seenSeq ? buildGroupChat(group, entry.seenSeq, myId) : undefined;
-				if (built && built.unread.length > 0) {
-					chatSent = sendGroupChatMessage(built.content, built.details, false);
-					if (!chatSent) return false;
-				}
-				sendGroupNoticeMessage(groupId, kind, {
-					groupName: group.name,
-					triggerTurn: true,
+				const built = buildGroupChat(group, entry.seenSeq, myId, { notice: kind });
+				const sent = sendGroupChatMessage(built.content, built.details, true);
+				if (!sent) return false;
+				await updateAgentGroupState(hc, myId, (current) => {
+					current.groups[groupId] = { seenSeq: built.nextSeen, rosterVersion: group.rosterVersion };
+					return current;
 				});
-				if (built) {
-					await updateAgentGroupState(hc, myId, (current) => {
-						current.groups[groupId] = { seenSeq: built.nextSeen, rosterVersion: group.rosterVersion };
-						return current;
-					});
-					myGroups.set(groupId, { seenSeq: built.nextSeen, rosterVersion: group.rosterVersion });
-					stopDestroyCountdown();
-					try {
-						await clearPendingMentions(hc, groupId, myId, built.nextSeen);
-					} catch (error) {
-						appendNote(`could not clear pending mention in ${groupId}: ${errorMessage(error)}`);
-					}
-					void syncGroupWatches();
+				myGroups.set(groupId, { seenSeq: built.nextSeen, rosterVersion: group.rosterVersion });
+				stopDestroyCountdown();
+				try {
+					await clearPendingMentions(hc, groupId, myId, built.nextSeen);
+				} catch (error) {
+					appendNote(`could not clear pending mention in ${groupId}: ${errorMessage(error)}`);
 				}
+				void syncGroupWatches();
 				return true;
 			}
 			sendGroupNoticeMessage(groupId, kind, { groupName: group?.name, triggerTurn: true });
@@ -2224,7 +2220,10 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	interface LaunchOptions {
 		id: string;
+		/** hc 终端名（ASCII、活终端唯一）。 */
 		name: string;
+		/** 会话/界面显示名；缺省同 terminal name。 */
+		displayName?: string;
 		cwd: string;
 		model?: string;
 		thinking?: string;
@@ -2235,8 +2234,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	}
 
 	const launch = async (launchOptions: LaunchOptions): Promise<{ address: string }> => {
-		const { id, name, cwd, model, thinking, prompt, ctx, destroyTime } = launchOptions;
-		const argv = ["pi", "--session-id", `pi-${id}`, "--name", name];
+		const { id, name, displayName: sessionName = name, cwd, model, thinking, prompt, ctx, destroyTime } = launchOptions;
+		const argv = ["pi", "--session-id", `pi-${id}`, "--name", sessionName];
 		if (model) argv.push("--model", model);
 		if (thinking) argv.push("--thinking", thinking);
 
@@ -2250,7 +2249,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				labels: { "pi.agent": id },
 				env: {
 					PI_AGENT_ID: id,
-					PI_AGENT_NAME: name,
+					PI_AGENT_NAME: sessionName,
 					PI_AGENT_PARENT: myId,
 					PI_AGENT_ROOT: myRoot,
 					PI_AGENT_DEPTH: String(myDepth + 1),
@@ -2269,7 +2268,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			throw error;
 		}
 
-		knownNames.set(id, name);
+		knownNames.set(id, sessionName);
 		const ready = await waitForReady(run.address, run.wait, run.output, run.state);
 		if (!ready.ok) {
 			await hc.kill(run.address).catch(() => undefined);
@@ -2277,7 +2276,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		}
 
 		if (prompt !== undefined) {
-			const asked = rememberAnswer({ id, name }, run.address);
+			const asked = rememberAnswer({ id, name: sessionName }, run.address);
 			try {
 				await enqueueInbox(id, formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "ask", body: prompt }));
 			} catch (error) {
@@ -2331,17 +2330,24 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		const facts = readSessionFacts(session.path);
 		if (!facts?.cwd) return false;
 		const candidateName = facts.name?.trim();
-		const name = candidateName && !validateAgentName(candidateName) ? candidateName : agentId;
+		const displayName = normalizeDisplayName(candidateName) ?? agentId;
+		const takenNames = new Set(
+			terminals
+				.filter((terminal) => terminal.state === "live")
+				.map((terminal) => terminal.name?.trim())
+				.filter((name): name is string => Boolean(name)),
+		);
+		const terminalName = terminalNameFor(candidateName, agentId, takenNames);
 		try {
 			const run = await hc.run({
-				argv: ["pi", "--session-id", `pi-${agentId}`, "--name", name],
+				argv: ["pi", "--session-id", `pi-${agentId}`, "--name", displayName],
 				cwd: facts.cwd,
-				name,
+				name: terminalName,
 				parent: self,
 				labels: { "pi.agent": agentId },
 				env: {
 					PI_AGENT_ID: agentId,
-					PI_AGENT_NAME: name,
+					PI_AGENT_NAME: displayName,
 					PI_AGENT_PARENT: myId,
 					PI_AGENT_ROOT: myRoot,
 					PI_AGENT_DEPTH: String(myDepth + 1),
@@ -2358,7 +2364,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				await hc.kill(run.address).catch(() => undefined);
 				return false;
 			}
-			knownNames.set(agentId, name);
+			knownNames.set(agentId, displayName);
 			return true;
 		} catch {
 			return false;
@@ -2534,12 +2540,12 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		const parsed = parseGroupMentions(body, group.members, myId);
 		const mentions = [...explicit, ...parsed.filter((id) => !explicit.includes(id))];
 		let appended;
+		const ownName =
+			memberDisplayName(myId, selfMember.name) ?? memberDisplayName(myId, displayName(ctx));
 		try {
 			appended = await appendGroupMessage(hc, groupId, {
 				from: myId,
-				...(memberDisplayName(myId, displayName(ctx) ?? selfMember.name)
-					? { name: memberDisplayName(myId, displayName(ctx) ?? selfMember.name) }
-					: {}),
+				...(ownName ? { name: ownName } : {}),
 				body,
 				mentions,
 				now: now(),
@@ -2827,26 +2833,31 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 								memberName = target.name;
 							} else {
 								// 不传 id：在加群时拉起一个闲置成员，等被 @ 才开第一轮。
+								// name 是任意显示名（可中文）；hc 终端名自动派生，不因显示名报错。
 								const cwd = prepareChildCwd(typed.cwd, ctx.cwd || process.cwd());
 								const terminals = await listTerminals();
-								const taken = new Set(
+								const takenIds = new Set(
 									terminals
 										.filter((terminal) => terminal.state === "live")
 										.map(agentIdOf)
 										.filter((id): id is string => Boolean(id)),
 								);
-								const id = newAgentId(cwd, taken);
+								const id = newAgentId(cwd, takenIds);
 								if (!id) return fail(piHerdrAgentPrompt.results.errors.noId(), "add");
-								const name = typed.name ?? id;
-								const invalidName = validateAgentName(name);
-								if (invalidName) {
-									return fail(piHerdrAgentPrompt.results.errors.invalidName(name, invalidName), "add", id);
-								}
+								const takenNames = new Set(
+									terminals
+										.filter((terminal) => terminal.state === "live")
+										.map((terminal) => terminal.name?.trim())
+										.filter((name): name is string => Boolean(name)),
+								);
+								const displayName = normalizeDisplayName(typed.name);
+								const terminalName = terminalNameFor(displayName, id, takenNames);
 								const model = typed.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
 								const thinking = typed.thinking ?? ctx.thinkingLevel;
 								const launched = await launch({
 									id,
-									name,
+									name: terminalName,
+									displayName: displayName ?? id,
 									cwd,
 									model,
 									thinking,
@@ -2855,7 +2866,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 								});
 								launchedAddress = launched.address;
 								memberId = id;
-								memberName = name;
+								memberName = displayName ? memberDisplayName(id, displayName) : undefined;
 							}
 							const added = await addMemberToGroup(typed.group, {
 								id: memberId,
@@ -2874,6 +2885,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 									memberId,
 								);
 							}
+							rememberGroup(added.group);
 							const resultText = added.becameOwner
 								? piHerdrAgentPrompt.results.groupAddedOwner(memberId, typed.group)
 								: piHerdrAgentPrompt.results.groupAdded(memberId, typed.group);
@@ -3498,6 +3510,30 @@ function agentIdOf(terminal: HcTerminal): string | undefined {
 	if (rootLabeled && terminal.status?.app === "pi") return rootLabeled;
 	if (terminal.status?.app === "pi") return terminal.address;
 	return undefined;
+}
+
+/** 群成员显示名清理：压掉空白/换行，空串视为未命名。 */
+function normalizeDisplayName(name: string | undefined): string | undefined {
+	const text = name?.replace(/\s+/g, " ").trim();
+	return text ? text : undefined;
+}
+
+/**
+ * 由显示名推导 hc 终端名：显示名本身合法且未占用就直接用；否则取 ASCII slug；
+ * 仍冲突或没有可用 ASCII（如纯中文名）时退回 agent id。显示名保留原文。
+ */
+function terminalNameFor(displayName: string | undefined, id: string, taken: ReadonlySet<string>): string {
+	const trimmed = displayName?.trim();
+	if (!trimmed) return id;
+	if (!validateAgentName(trimmed) && !taken.has(trimmed)) return trimmed;
+	const slug = trimmed
+		.toLowerCase()
+		.replace(/[^a-z0-9._-]+/g, "-")
+		.replace(/^[-.]+|[-.]+$/g, "")
+		.slice(0, 32)
+		.replace(/[-.]+$/g, "");
+	if (slug && !validateAgentName(slug) && !taken.has(slug)) return slug;
+	return id;
 }
 
 /**
