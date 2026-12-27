@@ -3062,7 +3062,7 @@ test("quiet group notifies owner once when all members stop with no pending ment
 	const notices = groupMessages(pi, GROUP_MESSAGE);
 	assert.equal(notices.length, 1);
 	assert.equal((notices[0]!.details as any).notice, "idle");
-	assert.equal((notices[0]!.details as any).source, "stop");
+	assert.equal((notices[0]!.details as any).source, "stopped");
 	assert.match(notices[0]!.content, /<group_notice kind="idle">/);
 	assert.match(notices[0]!.content, /All group members have stopped\. No member is mentioned\./);
 	assert.equal(groupMessages(pi, GROUP_NOTICE).length, 0);
@@ -3992,7 +3992,7 @@ test("idle notice injects unread group history to the owner before the notice", 
 	assert.ok(chat.content.includes('<group_notice kind="idle">'));
 	assert.ok(chat.content.includes("All group members have stopped. No member is mentioned."));
 	assert.equal((chat.details as any).notice, "idle");
-	assert.equal((chat.details as any).source, "stop");
+	assert.equal((chat.details as any).source, "stopped");
 	assert.equal((chat.details as any).you.id, "5e6f70");
 	assert.equal(groupMessages(root.pi, GROUP_NOTICE).length, 0);
 	assert.deepEqual(
@@ -4142,6 +4142,8 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 	assert.ok(!header.includes("方案评审") && !header.includes("g12345"), header);
 	assert.ok(lines.includes("#2  alice · owner → @you"), lines.join("\n"));
 	assert.ok(lines.includes("#3  bob → (no mention)"), lines.join("\n"));
+	assert.ok(lines.includes("│ 先做接口"), lines.join("\n"));
+	assert.ok(lines.includes("│ 同意"), lines.join("\n"));
 	const idx2 = lines.findIndex((line) => line.startsWith("#2"));
 	const idx3 = lines.findIndex((line) => line.startsWith("#3"));
 	assert.ok(lines.slice(idx2 + 1, idx3).includes(""), "messages should be separated by a blank line");
@@ -4149,6 +4151,8 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 		lines.includes("#!  All group members have stopped. No member is mentioned."),
 		lines.join("\n"),
 	);
+	const noticeIndex = lines.findIndex((line) => line.startsWith("#!"));
+	assert.ok(noticeIndex > 0 && lines[noticeIndex - 1] === "", "notice should be preceded by a blank line");
 	assert.ok(bolded.has("#2") && bolded.has("#3") && bolded.has("#!"), [...bolded].join(","));
 	assert.ok(!lines.some((line) => line.includes("<group_message")), lines.join("\n"));
 
@@ -4167,6 +4171,7 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 	);
 	assert.ok(expandedLines.includes("#2  alice (aaaa) · owner → @you"), expandedLines.join("\n"));
 	assert.ok(expandedLines.includes("#3  bob (bbbb) → (no mention)"), expandedLines.join("\n"));
+	assert.ok(expandedLines.includes("│ 先做接口"), expandedLines.join("\n"));
 
 	// 群主 stop 触发的合并卡：头行标 stop，列出所有发送方；没有 mention 时也显示 #! 行。
 	const idleCard = groupMessageRenderer(
@@ -4175,7 +4180,7 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 			details: {
 				...message.details,
 				you: { id: "aaaa", name: "alice" },
-				source: "stop",
+				source: "stopped",
 				messages: [
 					{ seq: 2, from: "aaaa", name: "alice", at: 0, body: "开场", mentions: [] },
 					{ seq: 3, from: "bbbb", name: "bob", at: 0, body: "回复", mentions: [] },
@@ -4188,9 +4193,69 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 	)!;
 	const idleLines = idleCard.render(120).map((line) => line.trim());
 	const idleHeader = idleLines.find((line) => line.includes("group_message")) ?? "";
-	assert.ok(idleHeader.includes("stop") && idleHeader.includes("alice, bob") && idleHeader.includes("2 new"), idleHeader);
+	assert.ok(
+		idleHeader.includes("stopped") &&
+			idleHeader.includes("from alice, bob") &&
+			idleHeader.includes("2 new"),
+		idleHeader,
+	);
 	assert.ok(!idleHeader.includes("方案评审"), idleHeader);
 	assert.ok(idleLines.some((line) => line.startsWith("#!")), idleLines.join("\n"));
+
+	// 多行正文：内部空行保留为 │ 轨道，不与消息之间的真空白混淆。
+	const multiLine = groupMessageRenderer(
+		{
+			...message,
+			details: {
+				...message.details,
+				source: "stopped",
+				messages: [
+					{ seq: 2, from: "aaaa", name: "alice", at: 0, body: "第一段\n\n第二段", mentions: [] },
+					{ seq: 3, from: "bbbb", name: "bob", at: 0, body: "回复", mentions: [] },
+				],
+				notice: undefined,
+			},
+		} as any,
+		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
+		theme as any,
+	)!;
+	const multiLines = multiLine.render(120).map((line) => line.trim());
+	const m2 = multiLines.findIndex((line) => line.startsWith("#2"));
+	const m3 = multiLines.findIndex((line) => line.startsWith("#3"));
+	const between = multiLines.slice(m2 + 1, m3);
+	assert.ok(between.includes("│ 第一段"), between.join("|"));
+	assert.ok(between.includes("│"), between.join("|"));
+	assert.ok(between.includes("│ 第二段"), between.join("|"));
+	assert.ok(between.includes(""), "messages separated by a real blank line");
+
+	// 只有 stopped 通知：不打印原始 XML，只保留头行 + #! 行。
+	const stoppedOnly = groupMessageRenderer(
+		{
+			...message,
+			content: '<group_messages group="g12345">\n  <group_notice kind="idle">\n    All group members have stopped. No member is mentioned.\n  </group_notice>\n</group_messages>',
+			details: {
+				groupId: "g12345",
+				you: { id: "bbbb", name: "bob" },
+				source: "stopped",
+				notice: "idle",
+				members: [],
+				messages: [],
+			},
+		} as any,
+		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
+		theme as any,
+	)!;
+	const stoppedLines = stoppedOnly.render(120).map((line) => line.trim());
+	assert.equal(
+		stoppedLines.find((line) => line.includes("group_message")),
+		"group_message  stopped",
+		stoppedLines.join("\n"),
+	);
+	assert.ok(
+		stoppedLines.includes("#!  All group members have stopped. No member is mentioned."),
+		stoppedLines.join("\n"),
+	);
+	assert.ok(!stoppedLines.some((line) => line.includes("<group_messages")), stoppedLines.join("\n"));
 
 	const managementData = {
 		customType: GROUP_MANAGEMENT,

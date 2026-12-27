@@ -145,7 +145,7 @@ export interface GroupChatDetails {
 	/** 合并进卡片的 idle 群通知（TUI 在卡片里多显示一条）。 */
 	notice?: "idle";
 	/** 这次卡片是什么触发的：@ 提及还是全员停止（TUI 头行标明来源）。 */
-	source?: "mention" | "stop";
+	source?: "mention" | "stopped";
 	messages: GroupMessage[];
 	truncated?: { count: number; path: string };
 }
@@ -794,7 +794,7 @@ export function buildGroupChat(
 	group: GroupDoc,
 	seenSeq: number,
 	selfId: string,
-	options: { notice?: "idle"; source?: "mention" | "stop" } = {},
+	options: { notice?: "idle"; source?: "mention" | "stopped" } = {},
 ): {
 	content: string;
 	details: GroupChatDetails;

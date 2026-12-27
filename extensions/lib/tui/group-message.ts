@@ -2,26 +2,34 @@
  * 群聊未读消息卡片 —— transcript 里的自定义消息（`pi.sendMessage` + `registerMessageRenderer`）。
  *
  * 展示位置：对话流里一张独立的卡片，和 agent_message 卡片同级。
- * 头行不显示群名，突出「谁发消息 / 谁 @ 了自己」；正文每行按 `#seq 发送方 → 目标` 展示方向；
- * 全员停止的 idle 通知合并成卡片末尾一条，不再单独发 group_notice。
- * 默认折叠只显示 name（无 name 显示 id），展开显示 `name (id)`。
- * 效果（折叠，群主 idle 合并卡）：
+ * 头行不显示群名，突出触发来源（`mention` / `stopped`）、消息发送方与 `→ @you`；
+ * 正文采用「引用栏式」：`#seq` 顶格加粗，正文每行带 `│` 轨道，正文内空行保留为 `│`，
+ * 两条消息之间用真正的空行分隔；idle 通知以 `#!` 特殊标记顶格合并在卡片末尾。
+ * 折叠只显示 name（无 name 显示 id），展开显示 `name (id)`。
+ * 效果（折叠，群主 stopped 合并卡）：
  *
- *   group_message  stop  lao-zhang, xiao-li · 2 new
- *     #2  lao-zhang → (no mention)
- *       这条线我觉得不是"好不好划"的问题……
+ *   group_message  stopped  from chat-b, chat-a · 2 new
+ *   #2  chat-b → (no mention)
+ *     │ 我会睡到自然醒……
+ *     │
+ *     │ - 上午：菜市场
+ *     │ - 下午：公园长椅看书
  *
- *     #12  xiao-li → @you
- *       同意，补一个边界。
- *   … 2 more lines · ctrl+o
+ *   #3  chat-a → (no mention)
+ *     │ 那必须是「睡到自然醒 + 出门瞎逛」的一天……
+ *   … 3 more lines · ctrl+o
  *
- *     #!  All group members have stopped. No member is mentioned.
+ *   #!  All group members have stopped. No member is mentioned.
+ *
+ * 只有 stopped 通知、没有消息时：
+ *
+ *   group_message  stopped
+ *   #!  All group members have stopped. No member is mentioned.
  *
  * 触发卡（有人 @ 自己）头行是 `group_message  mention  alice → @you · 1 new`，正文对应
  * `#5  alice → @you`。展开：点击卡片或 ctrl+o 显示 id，如 `alice (aaaa) → @you`。
- * `#seq` 与 `#!` 特殊标记加粗；两两消息之间空一行。
- * 头行标签 `toolTitle` 加粗，发送方/正文 `muted`，owner 徽标与 `→ @you` `accent`，
- * 序号 / `(no mention)` / 截断 / notice 行 `dim`；整块铺 `customMessageBg`。
+ * 头行标签 `toolTitle` 加粗，来源/箭头/`@you`/owner/`#seq`/`#!` `accent`，
+ * 发送方、正文、`│` 轨道与 notice 正文 `muted`/`dim`；整块铺 `customMessageBg`。
  */
 
 import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
@@ -54,8 +62,7 @@ function buildCard(
 		}
 	}
 	if (noticeLine) {
-		if (lines.length > 0) box.addChild(new Text("", 0, 0));
-		box.addChild(new Text(noticeLine, 0, 0));
+		box.addChild(new Text(lines.length > 0 ? `\n${noticeLine}` : noticeLine, 0, 0));
 	}
 	return box;
 }
@@ -90,7 +97,10 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 				`${mentioners.map(senderText).join(", ")}${theme.fg("accent", " → @you")}`,
 			);
 		}
-		if (others.length > 0) summaryParts.push(others.map(senderText).join(", "));
+		if (others.length > 0) {
+			const othersText = others.map(senderText).join(", ");
+			summaryParts.push(mentioners.length > 0 ? othersText : `from ${othersText}`);
+		}
 		const summary = summaryParts.length > 0 ? `  ${summaryParts.join(theme.fg("dim", " · "))}` : "";
 		const source = details?.source ? `  ${theme.fg("accent", details.source)}` : "";
 		const suffix = count > 0 ? ` · ${count} new` : "";
@@ -117,22 +127,20 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 							.join(theme.fg("dim", ", "))
 					: theme.fg("dim", "(no mention)");
 			lines.push(
-				`  ${theme.bold(theme.fg("accent", `#${item.seq}`))}  ${senderText(item.from)}${owner}${theme.fg("accent", " → ")}${targets}`,
+				`${theme.bold(theme.fg("accent", `#${item.seq}`))}  ${senderText(item.from)}${owner}${theme.fg("accent", " → ")}${targets}`,
 			);
-			for (const bodyLine of item.body ? item.body.split("\n") : []) {
-				lines.push(theme.fg("muted", `    ${bodyLine}`));
+			for (const bodyLine of item.body ? item.body.split(/\r?\n/) : []) {
+				lines.push(
+					bodyLine
+						? `${theme.fg("dim", "  │")} ${theme.fg("muted", bodyLine)}`
+						: theme.fg("dim", "  │"),
+				);
 			}
 			if (index < messages.length - 1) lines.push("");
 		});
-		if (lines.length === 0) {
-			const content = typeof message.content === "string" ? message.content : "";
-			for (const line of content ? content.split("\n") : []) {
-				lines.push(theme.fg("muted", line));
-			}
-		}
 		const noticeLine =
 			details?.notice === "idle"
-				? `${theme.bold(theme.fg("accent", "#!"))}  ${theme.fg("dim", "All group members have stopped. No member is mentioned.")}`
+				? `${theme.bold(theme.fg("accent", "#!"))}  ${theme.fg("muted", "All group members have stopped. No member is mentioned.")}`
 				: undefined;
 		return buildCard(theme, head, lines, noticeLine, expanded, hint);
 	};

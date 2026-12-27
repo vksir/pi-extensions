@@ -1493,7 +1493,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				if (!(await flushGroupManagement(groupId))) return false;
 				const { state } = await readAgentGroupState(hc, myId);
 				const entry = state.groups[groupId] ?? { seenSeq: 0, rosterVersion: 0 };
-				const built = buildGroupChat(group, entry.seenSeq, myId, { notice: kind, source: "stop" });
+				const built = buildGroupChat(group, entry.seenSeq, myId, { notice: kind, source: "stopped" });
 				const sent = sendGroupChatMessage(built.content, built.details, true);
 				if (!sent) return false;
 				await updateAgentGroupState(hc, myId, (current) => {
