@@ -7,16 +7,19 @@
  * 默认折叠只显示 name（无 name 显示 id），展开显示 `name (id)`。
  * 效果（折叠，群主 idle 合并卡）：
  *
- *   group_message  lao-zhang, xiao-li · 2 new
+ *   group_message  stop  lao-zhang, xiao-li · 2 new
  *     #2  lao-zhang → (no mention)
  *       这条线我觉得不是"好不好划"的问题……
+ *
  *     #12  xiao-li → @you
  *       同意，补一个边界。
- *     All group members have stopped. No member is mentioned.
  *   … 2 more lines · ctrl+o
  *
- * 触发卡（有人 @ 自己）头行是 `group_message  alice → @you · 1 new`，正文对应
+ *     #!  All group members have stopped. No member is mentioned.
+ *
+ * 触发卡（有人 @ 自己）头行是 `group_message  mention  alice → @you · 1 new`，正文对应
  * `#5  alice → @you`。展开：点击卡片或 ctrl+o 显示 id，如 `alice (aaaa) → @you`。
+ * `#seq` 与 `#!` 特殊标记加粗；两两消息之间空一行。
  * 头行标签 `toolTitle` 加粗，发送方/正文 `muted`，owner 徽标与 `→ @you` `accent`，
  * 序号 / `(no mention)` / 截断 / notice 行 `dim`；整块铺 `customMessageBg`。
  */
@@ -50,7 +53,10 @@ function buildCard(
 			box.addChild(new Text(theme.fg("dim", `… ${lines.length - COLLAPSED_LINES} more lines · ${hint}`), 0, 0));
 		}
 	}
-	if (noticeLine) box.addChild(new Text(noticeLine, 0, 0));
+	if (noticeLine) {
+		if (lines.length > 0) box.addChild(new Text("", 0, 0));
+		box.addChild(new Text(noticeLine, 0, 0));
+	}
 	return box;
 }
 
@@ -86,10 +92,11 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 		}
 		if (others.length > 0) summaryParts.push(others.map(senderText).join(", "));
 		const summary = summaryParts.length > 0 ? `  ${summaryParts.join(theme.fg("dim", " · "))}` : "";
+		const source = details?.source ? `  ${theme.fg("accent", details.source)}` : "";
 		const suffix = count > 0 ? ` · ${count} new` : "";
 		const head =
 			`${theme.fg("toolTitle", theme.bold("group_message"))}` +
-			`${summary}${theme.fg("dim", suffix)}`;
+			`${source}${summary}${theme.fg("dim", suffix)}`;
 
 		const lines: string[] = [];
 		if (details?.truncated && details.truncated.count > 0) {
@@ -97,7 +104,7 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 				theme.fg("dim", `  … ${details.truncated.count} earlier messages archived at ${details.truncated.path}`),
 			);
 		}
-		for (const item of messages) {
+		messages.forEach((item, index) => {
 			const owner = details?.owner && item.from === details.owner ? theme.fg("accent", " · owner") : "";
 			const targets =
 				item.mentions.length > 0
@@ -110,12 +117,13 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 							.join(theme.fg("dim", ", "))
 					: theme.fg("dim", "(no mention)");
 			lines.push(
-				`  ${theme.fg("dim", `#${item.seq}`)}  ${senderText(item.from)}${owner}${theme.fg("accent", " → ")}${targets}`,
+				`  ${theme.bold(theme.fg("accent", `#${item.seq}`))}  ${senderText(item.from)}${owner}${theme.fg("accent", " → ")}${targets}`,
 			);
 			for (const bodyLine of item.body ? item.body.split("\n") : []) {
 				lines.push(theme.fg("muted", `    ${bodyLine}`));
 			}
-		}
+			if (index < messages.length - 1) lines.push("");
+		});
 		if (lines.length === 0) {
 			const content = typeof message.content === "string" ? message.content : "";
 			for (const line of content ? content.split("\n") : []) {
@@ -124,7 +132,7 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 		}
 		const noticeLine =
 			details?.notice === "idle"
-				? theme.fg("dim", "  All group members have stopped. No member is mentioned.")
+				? `${theme.bold(theme.fg("accent", "#!"))}  ${theme.fg("dim", "All group members have stopped. No member is mentioned.")}`
 				: undefined;
 		return buildCard(theme, head, lines, noticeLine, expanded, hint);
 	};

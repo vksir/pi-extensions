@@ -144,6 +144,8 @@ export interface GroupChatDetails {
 	you?: { id: string; name?: string };
 	/** 合并进卡片的 idle 群通知（TUI 在卡片里多显示一条）。 */
 	notice?: "idle";
+	/** 这次卡片是什么触发的：@ 提及还是全员停止（TUI 头行标明来源）。 */
+	source?: "mention" | "stop";
 	messages: GroupMessage[];
 	truncated?: { count: number; path: string };
 }
@@ -538,7 +540,7 @@ export async function setMemberGroupState(
 
 // ─── mentions ───
 
-const MENTION_PATTERN = /@([^\s@<>"'，。！？、；：,.!?;:()（）\[\]【】]+)/gu;
+const MENTION_PATTERN = /@([A-Za-z0-9._-]{1,32})/g;
 
 /**
  * 从消息正文解析 mentions：`@id` 或 `@name`，只认当前成员表中的成员，排除发送者自己。
@@ -792,7 +794,7 @@ export function buildGroupChat(
 	group: GroupDoc,
 	seenSeq: number,
 	selfId: string,
-	options: { notice?: "idle" } = {},
+	options: { notice?: "idle"; source?: "mention" | "stop" } = {},
 ): {
 	content: string;
 	details: GroupChatDetails;
@@ -817,6 +819,7 @@ export function buildGroupChat(
 			members: group.members.map((member) => ({ ...member })),
 			you: { id: selfId, ...(self?.name ? { name: self.name } : {}) },
 			...(options.notice ? { notice: options.notice } : {}),
+			...(options.source ? { source: options.source } : {}),
 			messages: unread,
 			...(truncated ? { truncated } : {}),
 		},

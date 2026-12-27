@@ -1,3 +1,5 @@
+> 显示名解耦部分（`name` 任意文本/中文）已被 [ADR-0026](0026-group-member-name-rule-and-message-source-tui.md) 取代。
+
 # 群聊显示名、通知合卡与发送方优先的 TUI
 
 ## 背景

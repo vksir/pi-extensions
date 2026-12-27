@@ -1454,7 +1454,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			const { state } = await readAgentGroupState(hc, myId);
 			const entry = state.groups[groupId] ?? { seenSeq: 0, rosterVersion: 0 };
 			if (group.head <= entry.seenSeq) return true;
-			const built = buildGroupChat(group, entry.seenSeq, myId);
+			const built = buildGroupChat(group, entry.seenSeq, myId, { source: "mention" });
 			if (built.unread.length > 0) {
 				if (!sendGroupChatMessage(built.content, built.details)) return false;
 			}
@@ -1493,7 +1493,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				if (!(await flushGroupManagement(groupId))) return false;
 				const { state } = await readAgentGroupState(hc, myId);
 				const entry = state.groups[groupId] ?? { seenSeq: 0, rosterVersion: 0 };
-				const built = buildGroupChat(group, entry.seenSeq, myId, { notice: kind });
+				const built = buildGroupChat(group, entry.seenSeq, myId, { notice: kind, source: "stop" });
 				const sent = sendGroupChatMessage(built.content, built.details, true);
 				if (!sent) return false;
 				await updateAgentGroupState(hc, myId, (current) => {
@@ -2220,10 +2220,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	interface LaunchOptions {
 		id: string;
-		/** hc 终端名（ASCII、活终端唯一）。 */
 		name: string;
-		/** 会话/界面显示名；缺省同 terminal name。 */
-		displayName?: string;
 		cwd: string;
 		model?: string;
 		thinking?: string;
@@ -2234,8 +2231,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	}
 
 	const launch = async (launchOptions: LaunchOptions): Promise<{ address: string }> => {
-		const { id, name, displayName: sessionName = name, cwd, model, thinking, prompt, ctx, destroyTime } = launchOptions;
-		const argv = ["pi", "--session-id", `pi-${id}`, "--name", sessionName];
+		const { id, name, cwd, model, thinking, prompt, ctx, destroyTime } = launchOptions;
+		const argv = ["pi", "--session-id", `pi-${id}`, "--name", name];
 		if (model) argv.push("--model", model);
 		if (thinking) argv.push("--thinking", thinking);
 
@@ -2249,7 +2246,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				labels: { "pi.agent": id },
 				env: {
 					PI_AGENT_ID: id,
-					PI_AGENT_NAME: sessionName,
+					PI_AGENT_NAME: name,
 					PI_AGENT_PARENT: myId,
 					PI_AGENT_ROOT: myRoot,
 					PI_AGENT_DEPTH: String(myDepth + 1),
@@ -2268,7 +2265,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			throw error;
 		}
 
-		knownNames.set(id, sessionName);
+		knownNames.set(id, name);
 		const ready = await waitForReady(run.address, run.wait, run.output, run.state);
 		if (!ready.ok) {
 			await hc.kill(run.address).catch(() => undefined);
@@ -2276,7 +2273,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		}
 
 		if (prompt !== undefined) {
-			const asked = rememberAnswer({ id, name: sessionName }, run.address);
+			const asked = rememberAnswer({ id, name }, run.address);
 			try {
 				await enqueueInbox(id, formatAgentEnvelope({ from: myId, name: displayName(ctx), type: "ask", body: prompt }));
 			} catch (error) {
@@ -2330,24 +2327,17 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		const facts = readSessionFacts(session.path);
 		if (!facts?.cwd) return false;
 		const candidateName = facts.name?.trim();
-		const displayName = normalizeDisplayName(candidateName) ?? agentId;
-		const takenNames = new Set(
-			terminals
-				.filter((terminal) => terminal.state === "live")
-				.map((terminal) => terminal.name?.trim())
-				.filter((name): name is string => Boolean(name)),
-		);
-		const terminalName = terminalNameFor(candidateName, agentId, takenNames);
+		const name = candidateName && !validateAgentName(candidateName) ? candidateName : agentId;
 		try {
 			const run = await hc.run({
-				argv: ["pi", "--session-id", `pi-${agentId}`, "--name", displayName],
+				argv: ["pi", "--session-id", `pi-${agentId}`, "--name", name],
 				cwd: facts.cwd,
-				name: terminalName,
+				name,
 				parent: self,
 				labels: { "pi.agent": agentId },
 				env: {
 					PI_AGENT_ID: agentId,
-					PI_AGENT_NAME: displayName,
+					PI_AGENT_NAME: name,
 					PI_AGENT_PARENT: myId,
 					PI_AGENT_ROOT: myRoot,
 					PI_AGENT_DEPTH: String(myDepth + 1),
@@ -2364,7 +2354,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				await hc.kill(run.address).catch(() => undefined);
 				return false;
 			}
-			knownNames.set(agentId, displayName);
+			knownNames.set(agentId, name);
 			return true;
 		} catch {
 			return false;
@@ -2833,31 +2823,27 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 								memberName = target.name;
 							} else {
 								// 不传 id：在加群时拉起一个闲置成员，等被 @ 才开第一轮。
-								// name 是任意显示名（可中文）；hc 终端名自动派生，不因显示名报错。
+								// name 与 agent 工具同名同规则（hc 终端名），显示名与 tab 名保持一致。
 								const cwd = prepareChildCwd(typed.cwd, ctx.cwd || process.cwd());
 								const terminals = await listTerminals();
-								const takenIds = new Set(
+								const taken = new Set(
 									terminals
 										.filter((terminal) => terminal.state === "live")
 										.map(agentIdOf)
 										.filter((id): id is string => Boolean(id)),
 								);
-								const id = newAgentId(cwd, takenIds);
+								const id = newAgentId(cwd, taken);
 								if (!id) return fail(piHerdrAgentPrompt.results.errors.noId(), "add");
-								const takenNames = new Set(
-									terminals
-										.filter((terminal) => terminal.state === "live")
-										.map((terminal) => terminal.name?.trim())
-										.filter((name): name is string => Boolean(name)),
-								);
-								const displayName = normalizeDisplayName(typed.name);
-								const terminalName = terminalNameFor(displayName, id, takenNames);
+								const name = typed.name ?? id;
+								const invalidName = validateAgentName(name);
+								if (invalidName) {
+									return fail(piHerdrAgentPrompt.results.errors.invalidName(name, invalidName), "add", id);
+								}
 								const model = typed.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
 								const thinking = typed.thinking ?? ctx.thinkingLevel;
 								const launched = await launch({
 									id,
-									name: terminalName,
-									displayName: displayName ?? id,
+									name,
 									cwd,
 									model,
 									thinking,
@@ -2866,7 +2852,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 								});
 								launchedAddress = launched.address;
 								memberId = id;
-								memberName = displayName ? memberDisplayName(id, displayName) : undefined;
+								memberName = name;
 							}
 							const added = await addMemberToGroup(typed.group, {
 								id: memberId,
@@ -3134,15 +3120,30 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 			: "无提及";
 
 	const groupUsageLines = (): GroupCommandLine[] => [
-		{ text: "用法：/group [list] | /group show <gid> | /group history <gid> [n] | /group export <gid>", tone: "muted" },
+		{
+			text: "用法：/group [list | list-all] | /group show <gid> | /group history <gid> [n] | /group export <gid>",
+			tone: "muted",
+		},
 	];
 
-	const groupListHumanLines = async (): Promise<GroupCommandLine[]> => {
+	/** `/group [list]` 只看当前身份创建/加入过的群；`list-all` 才跨树/跨会话列全部（与 `/agent` 一致）。 */
+	const groupListHumanLines = async (all = false): Promise<GroupCommandLine[]> => {
 		const { index } = await readGroupIndex(hc);
-		const groupIds = Object.keys(index.groups).sort();
+		const groupIds: string[] = [];
+		for (const groupId of Object.keys(index.groups)) {
+			try {
+				const { group } = await readGroupWithName(groupId);
+				if (!group) continue;
+				if (!all && !isGroupVisibleToMe(group)) continue;
+				groupIds.push(groupId);
+			} catch {
+				// 单个群读失败不影响列表。
+			}
+		}
+		groupIds.sort();
 		if (groupIds.length === 0) return [{ text: "没有群。", tone: "muted" }];
 		const lines: GroupCommandLine[] = [
-			{ text: `群列表 · ${groupIds.length} 个`, tone: "accent" },
+			{ text: `${all ? "全部群聊" : "群列表"} · ${groupIds.length} 个`, tone: "accent" },
 			{ text: "" },
 		];
 		for (const groupId of groupIds) {
@@ -3293,8 +3294,8 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		const action = parts[0] ?? "list";
 		const groupId = parts[1];
 		try {
-			if (action === "list") {
-				appendGroupLines(await groupListHumanLines());
+			if (action === "list" || action === "list-all") {
+				appendGroupLines(await groupListHumanLines(action === "list-all"));
 				return;
 			}
 			if (action === "show" || action === "history" || action === "export") {
@@ -3344,11 +3345,11 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	pi.registerCommand("group", {
-		description: "群聊：/group [list] | /group show <gid> | /group history <gid> [n] | /group export <gid>",
+		description: "群聊：/group [list] 看自己的群，/group list-all 看全部；show / history / export 按 gid",
 		getArgumentCompletions: (prefix) => {
 			const trimmed = prefix.trim();
 			if (trimmed.includes(" ")) return null;
-			const items = ["list", "show", "history", "export"]
+			const items = ["list", "list-all", "show", "history", "export"]
 				.filter((value) => value.startsWith(trimmed))
 				.map((value) => ({ value, label: value }));
 			return items.length > 0 ? items : null;
@@ -3510,30 +3511,6 @@ function agentIdOf(terminal: HcTerminal): string | undefined {
 	if (rootLabeled && terminal.status?.app === "pi") return rootLabeled;
 	if (terminal.status?.app === "pi") return terminal.address;
 	return undefined;
-}
-
-/** 群成员显示名清理：压掉空白/换行，空串视为未命名。 */
-function normalizeDisplayName(name: string | undefined): string | undefined {
-	const text = name?.replace(/\s+/g, " ").trim();
-	return text ? text : undefined;
-}
-
-/**
- * 由显示名推导 hc 终端名：显示名本身合法且未占用就直接用；否则取 ASCII slug；
- * 仍冲突或没有可用 ASCII（如纯中文名）时退回 agent id。显示名保留原文。
- */
-function terminalNameFor(displayName: string | undefined, id: string, taken: ReadonlySet<string>): string {
-	const trimmed = displayName?.trim();
-	if (!trimmed) return id;
-	if (!validateAgentName(trimmed) && !taken.has(trimmed)) return trimmed;
-	const slug = trimmed
-		.toLowerCase()
-		.replace(/[^a-z0-9._-]+/g, "-")
-		.replace(/^[-.]+|[-.]+$/g, "")
-		.slice(0, 32)
-		.replace(/[-.]+$/g, "");
-	if (slug && !validateAgentName(slug) && !taken.has(slug)) return slug;
-	return id;
 }
 
 /**
