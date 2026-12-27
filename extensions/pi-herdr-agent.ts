@@ -52,10 +52,12 @@
  * 人工入口：`/agent list` 把当前 agent 树渲染成卡片式森林（● 自己、↑ 父 agent、
  * 失联单独标注）；`/agent list-all` 连同当前 hc session 里其它独立的树一起显示。
  *
- * 群聊：群存于 hc 文档 `gr.<gid>`（索引 `gr.index`、成员状态 `gp.<agentId>`）；成员用
- * `group_ops` 建群/加人/角色/指定群主，用户侧 `/group` 只做 list/show/history/export。
- * 群消息走 `agent_ops send` 到群 id，正文 `@id` 写入成员 `am.<id>` 收件箱触发；被触发
- * 成员只收到未读增量，管理信息（完整成员表与 role）直接注入。历史超 `groupHistoryMaxBytes`
+ * 群聊：群存于 hc 文档 `gr.<gid>`（索引 `gr.index`、成员状态 `gp.<agentId>`）；`group_ops`
+ * 建群/加人/角色/指定群主，用户侧 `/group` 只做 list/show/history/export。标准流程是先用
+ * `group_ops create` 建群，再用 `group_ops add` 加成员：传 id 加已有 agent，不传 id 则拉起
+ * 一个闲置的新成员（可带 name/model/thinking/cwd/destroy_time）。群消息走 `group_ops send`
+ * 或 `agent_ops send` 到群 id，只有被 mention 的成员会被触发并收到未读增量；拿不到 @ 的
+ * 成员不会收到群历史。管理信息（完整成员表与 role）单独注入。历史超 `groupHistoryMaxBytes`
  * 时从最旧端按整条消息归档到 `pi-herdr-agent/groups/<gid>.log`。群成员不参与空闲销毁；
  * 群主终止自动删群，成员终止自动退群，全员停止且无待处理 @ 时通知群主。
  */
@@ -233,8 +235,6 @@ export interface AgentRow {
 
 interface AgentParams {
 	prompt?: string;
-	group?: string;
-	role?: string;
 	name?: string;
 	model?: string;
 	thinking?: (typeof THINKING_LEVELS)[number];
@@ -270,6 +270,10 @@ interface GroupOpsParams {
 	members?: string[];
 	message?: string;
 	mentions?: string[];
+	model?: string;
+	thinking?: (typeof THINKING_LEVELS)[number];
+	cwd?: string;
+	destroy_time?: number;
 }
 
 interface SessionFacts {
@@ -364,8 +368,12 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	const knownNames = new Map<string, string>();
 	const knownGroupNames = new Map<string, string>();
 	const rememberGroup = (group: GroupDoc | undefined): void => {
-		const name = group?.name?.trim();
-		if (group && name) knownGroupNames.set(group.id, name);
+		if (!group) return;
+		const name = group.name?.trim();
+		if (name) knownGroupNames.set(group.id, name);
+		for (const member of group.members) {
+			if (member.name?.trim()) knownNames.set(member.id, member.name.trim());
+		}
 	};
 	const resolveGroupName = (id: string): string | undefined => knownGroupNames.get(id);
 	const rememberNames = (terminals: readonly HcTerminal[]): void => {
@@ -1235,7 +1243,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					display: true,
 					details: built.details,
 				},
-				{ deliverAs: "steer", triggerTurn: false },
+				{ deliverAs: "followUp", triggerTurn: false },
 			);
 			return true;
 		} catch (error) {
@@ -1356,7 +1364,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		try {
 			pi.sendMessage<GroupChatDetails>(
 				{ customType: GROUP_MESSAGE, content, display: true, details },
-				{ deliverAs: "steer", triggerTurn },
+				{ deliverAs: "followUp", triggerTurn },
 			);
 			return true;
 		} catch (error) {
@@ -1379,7 +1387,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					display: true,
 					details: built.details,
 				},
-				{ deliverAs: "steer", triggerTurn: options.triggerTurn ?? kind === "idle" },
+				{ deliverAs: "followUp", triggerTurn: options.triggerTurn ?? kind === "idle" },
 			);
 		} catch (error) {
 			appendNote(`could not deliver group notice ${groupId}: ${errorMessage(error)}`);
@@ -1473,38 +1481,10 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				sendGroupNoticeMessage(groupId, kind, { groupName: group?.name });
 				return true;
 			}
-			// 全员停止通知：把可选的未读历史和管理信息补进群主上下文，再给通知触发轮次。
+			// 全员停止通知：不再顺带注入群聊历史；群历史只在被 @ 触发时注入。
 			const { group } = await readGroupWithName(groupId);
-			let chatSent = false;
 			if (group && group.members.some((member) => member.id === myId)) {
 				if (!(await flushGroupManagement(groupId))) return false;
-				const { state } = await readAgentGroupState(hc, myId);
-				const entry = state.groups[groupId] ?? { seenSeq: 0, rosterVersion: 0 };
-				const built = group.head > entry.seenSeq ? buildGroupChat(group, entry.seenSeq, myId) : undefined;
-				if (built && built.unread.length > 0) {
-					// 先静默把历史放进上下文，再由群通知触发一轮，保证顺序是历史 → 通知 → 回复。
-					chatSent = sendGroupChatMessage(built.content, built.details, false);
-					if (!chatSent) return false;
-				}
-				sendGroupNoticeMessage(groupId, kind, {
-					groupName: group.name,
-					triggerTurn: true,
-				});
-				if (built) {
-					await updateAgentGroupState(hc, myId, (current) => {
-						current.groups[groupId] = { seenSeq: built.nextSeen, rosterVersion: group.rosterVersion };
-						return current;
-					});
-					myGroups.set(groupId, { seenSeq: built.nextSeen, rosterVersion: group.rosterVersion });
-					stopDestroyCountdown();
-					try {
-						await clearPendingMentions(hc, groupId, myId, built.nextSeen);
-					} catch (error) {
-						appendNote(`could not clear pending mention in ${groupId}: ${errorMessage(error)}`);
-					}
-					void syncGroupWatches();
-				}
-				return true;
 			}
 			sendGroupNoticeMessage(groupId, kind, { groupName: group?.name, triggerTurn: true });
 			return true;
@@ -2071,7 +2051,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 
 	// ─── 工具：agent ───
 
-	const agentLaunchRenderers = createAgentLaunchRenderers(resolveName, resolveGroupName);
+	const agentLaunchRenderers = createAgentLaunchRenderers(resolveName);
 	const agentOpsRenderCall = createAgentOpsRenderCall(resolveName);
 
 	const registerAgentTool = (): void => {
@@ -2084,10 +2064,6 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				prompt: Type.Optional(
 					Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.prompt }),
 				),
-				group: Type.Optional(
-					Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.group }),
-				),
-				role: Type.Optional(Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.role })),
 				name: Type.Optional(Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.name })),
 				model: Type.Optional(Type.String({ description: piHerdrAgentPrompt.declarations.agent.parameters.model })),
 				thinking: Type.Optional(
@@ -2118,18 +2094,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	};
 
 	const startAgent = async (params: AgentParams, ctx: ExtensionContext) => {
-		if (params.role !== undefined && !params.group) {
-			return fail(piHerdrAgentPrompt.results.errors.roleRequiresGroup(), "start");
-		}
-		const groupId = params.group?.trim() || undefined;
-		if (groupId) {
-			if ((params.prompt ?? "").trim()) return fail(piHerdrAgentPrompt.results.errors.promptWithGroup(), "start");
-			const { group } = await readGroupWithName(groupId);
-			if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(groupId), "start", groupId);
-			if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(groupId), "start", groupId);
-		} else if (!params.prompt?.trim()) {
-			return fail(piHerdrAgentPrompt.results.errors.promptRequired(), "start");
-		}
+		if (!params.prompt?.trim()) return fail(piHerdrAgentPrompt.results.errors.promptRequired(), "start");
 
 		// 先把目录准备好：建不出来就不该去碰 hc。
 		const cwd = prepareChildCwd(params.cwd, ctx.cwd || process.cwd());
@@ -2150,55 +2115,25 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 		const model = params.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
 		const thinking = params.thinking ?? ctx.thinkingLevel;
 
-		const launched = await launch({
+		await launch({
 			id,
 			name,
 			cwd,
 			model,
 			thinking,
-			prompt: groupId ? undefined : params.prompt,
+			prompt: params.prompt,
 			ctx,
 			destroyTime: normalizeDestroyTime(params.destroy_time),
 		});
-		if (!groupId) {
-			return ok(piHerdrAgentPrompt.results.startedAgent(id, name), {
-				action: "start",
-				id,
-				name,
-			});
-		}
-
-		const role = normalizeRoleInput(params.role);
-		const current = await readGroupWithName(groupId);
-		if (!current.group || !canManageGroup(current.group)) {
-			await hc.kill(launched.address).catch(() => undefined);
-			const text = current.group
-				? piHerdrAgentPrompt.results.errors.notOwner(groupId)
-				: piHerdrAgentPrompt.results.errors.unknownGroup(groupId);
-			return fail(text, "start", groupId);
-		}
-		const added = await addMemberToGroup(groupId, { id, name, ...(role ? { role } : {}) });
-		if (!added) {
-			await hc.kill(launched.address).catch(() => undefined);
-			const after = await readGroupWithName(groupId);
-			return fail(
-				after.group
-					? piHerdrAgentPrompt.results.errors.alreadyMember(groupId, id)
-					: piHerdrAgentPrompt.results.errors.unknownGroup(groupId),
-				"start",
-				after.group ? id : groupId,
-			);
-		}
-		const text = added.becameOwner
-			? piHerdrAgentPrompt.results.startedGroupMemberOwner(id, groupId)
-			: piHerdrAgentPrompt.results.startedGroupMember(id, groupId);
-		return ok(text, { action: "start", id, name, group: groupId });
+		return ok(piHerdrAgentPrompt.results.startedAgent(id, name), {
+			action: "start",
+			id,
+			name,
+		});
 	};
 
 	const resumeAgent = async (params: AgentParams, ctx: ExtensionContext) => {
 		const id = params.resume!;
-		if (params.group !== undefined) return fail(piHerdrAgentPrompt.results.errors.groupWithResume(), "resume", id);
-		if (params.role !== undefined) return fail(piHerdrAgentPrompt.results.errors.roleRequiresGroup(), "resume", id);
 		if (!params.prompt?.trim()) return fail(piHerdrAgentPrompt.results.errors.promptRequired(), "resume", id);
 		// 换目录 resume 会让 pi 在自己的 sessions 目录下找不到会话，静默开一个空会话。
 		if (params.cwd) return fail(piHerdrAgentPrompt.results.errors.cwdOnResume(id), "resume", id);
@@ -2680,12 +2615,13 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 	// ─── 工具：group_ops ───
 
 	const registerGroupTool = (): void => {
-		const renderCall = createGroupOpsRenderCall(resolveGroupName);
+		const renderCall = createGroupOpsRenderCall(resolveGroupName, resolveName);
 		pi.registerTool({
 			name: "group_ops",
 			label: "Group ops",
 			description: piHerdrAgentPrompt.declarations.groupOps.description,
 			promptSnippet: piHerdrAgentPrompt.system.snippets.groupOps,
+			promptGuidelines: [piHerdrAgentPrompt.system.guidelines.groupOps],
 			parameters: Type.Object({
 				action: StringEnum(
 					["create", "add", "remove", "role", "owner", "send", "list", "show", "delete"] as const,
@@ -2721,6 +2657,18 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 					Type.Array(Type.String(), {
 						description: piHerdrAgentPrompt.declarations.groupOps.parameters.mentions,
 					}),
+				),
+				model: Type.Optional(
+					Type.String({ description: piHerdrAgentPrompt.declarations.groupOps.parameters.model }),
+				),
+				thinking: Type.Optional(
+					StringEnum(THINKING_LEVELS, {
+						description: piHerdrAgentPrompt.declarations.groupOps.parameters.thinking,
+					}),
+				),
+				cwd: Type.Optional(Type.String()),
+				destroy_time: Type.Optional(
+					Type.Number({ description: piHerdrAgentPrompt.declarations.groupOps.parameters.destroy_time }),
 				),
 			}),
 			renderCall,
@@ -2824,29 +2772,88 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 						}
 						case "add": {
 							if (!typed.group) return fail(piHerdrAgentPrompt.results.errors.groupRequired("add"), "add");
-							if (!typed.id) return fail(piHerdrAgentPrompt.results.errors.idRequired("add"), "add", typed.group);
 							const { group } = await readGroupWithName(typed.group);
 							if (!group) return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "add", typed.group);
 							if (!canManageGroup(group)) return fail(piHerdrAgentPrompt.results.errors.notOwner(typed.group), "add", typed.group);
-							if (group.members.some((member) => member.id === typed.id)) {
-								return fail(piHerdrAgentPrompt.results.errors.alreadyMember(typed.group, typed.id), "add", typed.id);
-							}
-							const target = await liveAgentTerminal(typed.id);
-							if (!target) return fail(piHerdrAgentPrompt.results.errors.notRunning(typed.id), "add", typed.id);
+							const existingId = typed.id?.trim() || undefined;
 							const role = normalizeRoleInput(typed.role);
+							let memberId: string;
+							let memberName: string | undefined;
+							let launchedAddress: string | undefined;
+							if (existingId) {
+								const hasSpawnOptions =
+									typed.name !== undefined ||
+									typed.model !== undefined ||
+									typed.thinking !== undefined ||
+									typed.cwd !== undefined ||
+									typed.destroy_time !== undefined;
+								if (hasSpawnOptions) {
+									return fail(piHerdrAgentPrompt.results.errors.spawnWithId(), "add", existingId);
+								}
+								if (group.members.some((member) => member.id === existingId)) {
+									return fail(piHerdrAgentPrompt.results.errors.alreadyMember(typed.group, existingId), "add", existingId);
+								}
+								const target = await liveAgentTerminal(existingId);
+								if (!target) return fail(piHerdrAgentPrompt.results.errors.notRunning(existingId), "add", existingId);
+								memberId = existingId;
+								memberName = target.name;
+							} else {
+								// 不传 id：在加群时拉起一个闲置成员，等被 @ 才开第一轮。
+								const cwd = prepareChildCwd(typed.cwd, ctx.cwd || process.cwd());
+								const terminals = await listTerminals();
+								const taken = new Set(
+									terminals
+										.filter((terminal) => terminal.state === "live")
+										.map(agentIdOf)
+										.filter((id): id is string => Boolean(id)),
+								);
+								const id = newAgentId(cwd, taken);
+								if (!id) return fail(piHerdrAgentPrompt.results.errors.noId(), "add");
+								const name = typed.name ?? id;
+								const invalidName = validateAgentName(name);
+								if (invalidName) {
+									return fail(piHerdrAgentPrompt.results.errors.invalidName(name, invalidName), "add", id);
+								}
+								const model = typed.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
+								const thinking = typed.thinking ?? ctx.thinkingLevel;
+								const launched = await launch({
+									id,
+									name,
+									cwd,
+									model,
+									thinking,
+									ctx,
+									destroyTime: normalizeDestroyTime(typed.destroy_time),
+								});
+								launchedAddress = launched.address;
+								memberId = id;
+								memberName = name;
+							}
 							const added = await addMemberToGroup(typed.group, {
-								id: typed.id,
-								name: target.name,
+								id: memberId,
+								...(memberName ? { name: memberName } : {}),
 								...(role ? { role } : {}),
 							});
-							if (!added) return fail(piHerdrAgentPrompt.results.errors.alreadyMember(typed.group, typed.id), "add", typed.id);
+							if (!added) {
+								if (launchedAddress) await hc.kill(launchedAddress).catch(() => undefined);
+								const after = await readGroupWithName(typed.group);
+								if (!after.group) {
+									return fail(piHerdrAgentPrompt.results.errors.unknownGroup(typed.group), "add", typed.group);
+								}
+								return fail(
+									piHerdrAgentPrompt.results.errors.alreadyMember(typed.group, memberId),
+									"add",
+									memberId,
+								);
+							}
 							const resultText = added.becameOwner
-								? piHerdrAgentPrompt.results.groupAddedOwner(typed.id, typed.group)
-								: piHerdrAgentPrompt.results.groupAdded(typed.id, typed.group);
+								? piHerdrAgentPrompt.results.groupAddedOwner(memberId, typed.group)
+								: piHerdrAgentPrompt.results.groupAdded(memberId, typed.group);
 							return ok(resultText, {
 								action: "add",
-								id: typed.id,
+								id: memberId,
 								group: typed.group,
+								...(memberName ? { name: memberName } : {}),
 							});
 						}
 						case "send": {

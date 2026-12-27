@@ -25,10 +25,10 @@
 | `lib/tui/bg-info.ts` | `/bg` 与 `/bg show` 的后台任务卡片（`pi.appendEntry` + `registerEntryRenderer`） |
 | `lib/tui/extension-setting.ts` | `/extension-setting` 的设置面板（编辑器位置的 dialog，仿内置 `/settings`；`ctx.ui.custom`） |
 | `lib/tui/note.ts` | transcript 里的单行备注（entry 渲染器） |
-| `lib/tui/group-message.ts` | 群聊未读消息卡片（`#seq 发送方 → @目标` 方向 + owner） |
-| `lib/tui/group-management.ts` | 群管理信息卡片（变更动作列表 + 完整成员表/role + owner） |
+| `lib/tui/group-message.ts` | 群聊未读消息卡片（`#seq 发送方 → @目标` 方向 + owner；折叠只显示 name，展开附 id） |
+| `lib/tui/group-management.ts` | 群管理信息卡片（变更动作列表 + 完整成员表/role + owner；无箭头，折叠只显示 name，展开附 id） |
 | `lib/tui/group-notice.ts` | 群通知卡片（被移除 / 群解散 / 全员停止） |
-| `lib/tui/group-ops.ts` | `group_ops` 工具调用行与结果行（群名解析、send 成功结果隐藏） |
+| `lib/tui/group-ops.ts` | `group_ops` 工具调用行与结果行（send 先列 mentions 目标、群名作 `dim` 次级信息；折叠只显示 name，展开附 id；send 成功结果隐藏） |
 | `lib/tui/group-command.ts` | `/group [list]` / `show` / `history` / `export` 树卡片输出（分段着色 + 右侧对齐） |
 
 扩展文件（`extensions/pi-*.ts`）只做三件事：**注册渲染器、收集数据、把数据交给 tui 模块**。扩展文件里不应该出现 `new Box(`、`new Text(`、`truncateToWidth(`、`visibleWidth(`；出现了就说明该搬进 `lib/tui/`。
@@ -56,6 +56,7 @@
 - 用 pi 给的开关，不要自己造：消息/entry 用 `options.expanded`，工具行用 `context.expanded`。
 - 展开提示用 `keyHint("app.tools.expand", "to expand")`（工具行在 `context` 上，消息/entry 在 `options` 上），跟随用户的键位设置，不写死 `ctrl+o` 文案。
 - 折叠行数、单行字符数写在模块常量里（如 `COLLAPSED_LINES = 4`、`ARG_PREVIEW_CHARS = 100`），渲染函数只读常量。
+- 群聊 TUI 的代理/群标签统一走 `lib/tui/names.ts`：默认折叠只显示 name（没有 name 显示 id），展开（`context.expanded` / `options.expanded`）显示 `name (id)`。
 
 ## 鼠标点击展开
 

@@ -2,20 +2,22 @@
  * 群管理信息卡片 —— transcript 里的自定义消息（`pi.sendMessage` + `registerMessageRenderer`）。
  *
  * 展示位置：对话流里一张独立的卡片；内容在模型上下文里保留完整 XML，TUI 展示合并后的
- * 最新成员表 + 本次合并窗口内的全部变更动作，默认不显示默认 agent 名称。
+ * 最新成员表 + 本次合并窗口内的全部变更动作。头行没有箭头。默认折叠只显示 name（无 name 显示 id），
+ * 展开显示 `name (id)`。
  * 效果（折叠）：
  *
- *   group_management  ← 方案评审 (g1a2b3) · 2 changes
- *     owner: alice (aaaa)
- *     + member added: bob (bbbb) — 负责实现
- *     ★ owner set: bob (bbbb)
- *     you: alice (aaaa) — 主持
+ *   group_management  方案评审 · 2 changes
+ *     owner: alice
+ *     + member added: bob — 负责实现
+ *     ★ owner set: bob
+ *     you: alice — 主持
  *     members:
- *       - alice (aaaa) · owner — 主持
- *       - bob (bbbb) — 负责实现
+ *       - alice · owner — 主持
+ *       - bob — 负责实现
  *   … 2 more lines · ctrl+o
  *
- * 展开：点击卡片或 ctrl+o 显示完整变更列表、you 与全部成员 role。整块铺 `customMessageBg`。
+ * 展开：点击卡片或 ctrl+o 同时显示 `方案评审 (g1a2b3)`、`alice (aaaa)` 等 id，以及完整变更列表、
+ * you 与全部成员 role。整块铺 `customMessageBg`。
  */
 
 import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
@@ -54,9 +56,9 @@ function pushRoleLines(lines: string[], theme: Theme, prefix: string, role: stri
 	}
 }
 
-function changeLabel(change: GroupChange, nameById: Map<string, string | undefined>): string {
+function changeLabel(change: GroupChange, nameById: Map<string, string | undefined>, showId: boolean): string {
 	const label = (id: string | undefined, name?: string) =>
-		id ? agentLabel(id, name ?? nameById.get(id)) : "?";
+		id ? agentLabel(id, name ?? nameById.get(id), showId) : "?";
 	const by = label(change.by);
 	const target = label(change.id, change.name);
 	switch (change.action) {
@@ -82,46 +84,60 @@ function changeLabel(change: GroupChange, nameById: Map<string, string | undefin
 /** 渲染器本体。 */
 export const groupManagementRenderer: MessageRenderer<GroupManagementDetails> = (message, options, theme) => {
 	const details = message.details;
-	const gid = details?.groupId ?? "?";
-	const changes = details?.changes ?? [];
-	const suffix = changes.length > 0 ? ` · ${changes.length} change${changes.length === 1 ? "" : "s"}` : "";
-	const head = `${theme.fg("toolTitle", theme.bold("group_management"))}  ${theme.fg("muted", `← ${groupLabel(gid, details?.groupName)}${suffix}`)}`;
-	const lines: string[] = [];
-	if (details && details.you && details.owner) {
-		const nameById = new Map(details.members.map((member) => [member.id, member.name]));
-		nameById.set(details.you.id, details.you.name);
-		const ownerLabel = agentLabel(details.owner, nameById.get(details.owner));
-		lines.push(theme.fg("muted", `  owner: ${ownerLabel}`));
-		if (changes.length > 0) {
-			for (const change of changes) {
-				if (change.action === "role_set" && change.role) {
-					pushRoleLines(lines, theme, `  ${changeLabel(change, nameById)}`, change.role, 6);
-				} else if (change.action === "member_added" && change.role) {
-					pushRoleLines(lines, theme, `  ${changeLabel(change, nameById)}`, change.role, 6);
-				} else {
-					lines.push(theme.fg("muted", `  ${changeLabel(change, nameById)}`));
+	const hint = options.keyHint("app.tools.expand", "to expand");
+
+	const build = (expanded: boolean) => {
+		const gid = details?.groupId ?? "?";
+		const changes = details?.changes ?? [];
+		const suffix = changes.length > 0 ? ` · ${changes.length} change${changes.length === 1 ? "" : "s"}` : "";
+		const head =
+			`${theme.fg("toolTitle", theme.bold("group_management"))}  ` +
+			`${theme.fg("muted", groupLabel(gid, details?.groupName, expanded))}${theme.fg("dim", suffix)}`;
+		const lines: string[] = [];
+		if (details && details.you && details.owner) {
+			const nameById = new Map(details.members.map((member) => [member.id, member.name]));
+			nameById.set(details.you.id, details.you.name);
+			const ownerLabel = agentLabel(details.owner, nameById.get(details.owner), expanded);
+			lines.push(theme.fg("muted", `  owner: ${ownerLabel}`));
+			if (changes.length > 0) {
+				for (const change of changes) {
+					const label = changeLabel(change, nameById, expanded);
+					if (change.action === "role_set" && change.role) {
+						pushRoleLines(lines, theme, `  ${label}`, change.role, 6);
+					} else if (change.action === "member_added" && change.role) {
+						pushRoleLines(lines, theme, `  ${label}`, change.role, 6);
+					} else {
+						lines.push(theme.fg("muted", `  ${label}`));
+					}
 				}
 			}
+			if (details.you) {
+				const ownerMark = details.you.id === details.owner ? " · owner" : "";
+				pushRoleLines(
+					lines,
+					theme,
+					`  you: ${agentLabel(details.you.id, details.you.name, expanded)}${ownerMark}`,
+					details.you.role,
+					6,
+				);
+			}
+			lines.push(theme.fg("muted", "  members:"));
+			for (const member of details.members) {
+				const ownerMark = member.id === details.owner ? " · owner" : "";
+				pushRoleLines(
+					lines,
+					theme,
+					`    - ${agentLabel(member.id, member.name, expanded)}${ownerMark}`,
+					member.role,
+					8,
+				);
+			}
+		} else {
+			const content = typeof message.content === "string" ? message.content : "";
+			for (const line of content ? content.split("\n") : []) lines.push(theme.fg("muted", line));
 		}
-		if (details.you) {
-			const ownerMark = details.you.id === details.owner ? " · owner" : "";
-			pushRoleLines(
-				lines,
-				theme,
-				`  you: ${agentLabel(details.you.id, details.you.name)}${ownerMark}`,
-				details.you.role,
-				6,
-			);
-		}
-		lines.push(theme.fg("muted", "  members:"));
-		for (const member of details.members) {
-			const ownerMark = member.id === details.owner ? " · owner" : "";
-			pushRoleLines(lines, theme, `    - ${agentLabel(member.id, member.name)}${ownerMark}`, member.role, 8);
-		}
-	} else {
-		const content = typeof message.content === "string" ? message.content : "";
-		for (const line of content ? content.split("\n") : []) lines.push(theme.fg("muted", line));
-	}
-	const hint = options.keyHint("app.tools.expand", "to expand");
-	return clickableCard(message, options.expanded, (expanded) => buildCard(theme, head, lines, expanded, hint));
+		return buildCard(theme, head, lines, expanded, hint);
+	};
+
+	return clickableCard(message, options.expanded, build);
 };

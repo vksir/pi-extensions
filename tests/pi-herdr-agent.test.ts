@@ -45,7 +45,7 @@ import { GROUP_MANAGEMENT, groupManagementRenderer } from "../extensions/lib/tui
 import { groupMessageRenderer } from "../extensions/lib/tui/group-message.ts";
 import { createAgentLaunchRenderers } from "../extensions/lib/tui/agent-launch.ts";
 import { createGroupOpsRenderCall, groupOpsResultRenderer } from "../extensions/lib/tui/group-ops.ts";
-import { agentLabel, meaningfulAgentName } from "../extensions/lib/tui/names.ts";
+import { agentLabel, groupLabel, meaningfulAgentName } from "../extensions/lib/tui/names.ts";
 import { GROUP_MESSAGE } from "../extensions/lib/tui/group-message.ts";
 import { GROUP_NOTICE } from "../extensions/lib/tui/group-notice.ts";
 import { GROUP_COMMAND_ENTRY, groupCommandEntryRenderer } from "../extensions/lib/tui/group-command.ts";
@@ -581,12 +581,10 @@ test("agent tool exposes destroy_time and no longer the old parameter name", asy
 	assert.deepEqual(Object.keys(schema.properties).sort(), [
 		"cwd",
 		"destroy_time",
-		"group",
 		"model",
 		"name",
 		"prompt",
 		"resume",
-		"role",
 		"thinking",
 	]);
 	assert.match(schema.properties.destroy_time.description ?? "", /^Seconds of idleness before the agent process is destroyed/);
@@ -594,15 +592,19 @@ test("agent tool exposes destroy_time and no longer the old parameter name", asy
 	assert.equal(schema.properties.cwd.description, undefined);
 });
 
-test("守则挂在 agent_ops 上（深度 2 也有），agent 不再带守则", async () => {
+test("守则挂在 agent_ops / group_ops 上，agent 不再带守则", async () => {
 	const { pi } = await setup();
 	const agent = pi.tools.get("agent") as unknown as { promptGuidelines?: string[] };
 	const job = pi.tools.get("agent_ops") as unknown as { promptGuidelines?: string[] };
+	const group = pi.tools.get("group_ops") as unknown as { promptGuidelines?: string[] };
 	assert.equal(agent.promptGuidelines, undefined);
 	assert.deepEqual(job.promptGuidelines, [
 		"Never sleep, poll, or wait for an agent you started or messaged. " +
 			"Its reply arrives automatically as a message when it finishes.",
 	]);
+	assert.equal(group.promptGuidelines?.length, 1);
+	assert.match(group.promptGuidelines![0]!, /call group_ops create, then group_ops add/);
+	assert.match(group.promptGuidelines![0]!, /Only mentioned members are woken/);
 });
 
 // ─── agent 拉起 ───
@@ -2703,7 +2705,7 @@ test("group_ops create is empty, first added member becomes owner, owner action 
 	const managementEntry = pi.messages
 		.filter((entry) => entry.message.customType === GROUP_MANAGEMENT)
 		.at(-1);
-	assert.deepEqual(managementEntry?.options, { deliverAs: "steer", triggerTurn: false });
+	assert.deepEqual(managementEntry?.options, { deliverAs: "followUp", triggerTurn: false });
 
 	await addMember(pi, gid, "bbbb", "负责风险审查");
 	await flush();
@@ -3253,29 +3255,39 @@ test("hard-killing a member or the owner updates the group through terminal watc
 	assert.match(disbanded.content, /The group owner stopped and the group was deleted\./);
 	assert.deepEqual(
 		member2.pi.messages.find((entry) => entry.message.customType === GROUP_NOTICE)?.options,
-		{ deliverAs: "steer", triggerTurn: false },
+		{ deliverAs: "followUp", triggerTurn: false },
 	);
 });
 
-test("group_ops schema exposes create roster and send mention parameters", async () => {
+test("group_ops schema exposes create roster, send mentions, and add spawn parameters", async () => {
 	const { pi } = await setup();
 	const schema = pi.tools.get("group_ops")?.parameters as {
 		properties: Record<string, { description?: string }>;
 	};
+	const group = pi.tools.get("group_ops") as unknown as { promptGuidelines?: string[] };
 	assert.deepEqual(Object.keys(schema.properties).sort(), [
 		"action",
+		"cwd",
+		"destroy_time",
 		"group",
 		"id",
 		"join",
 		"members",
 		"mentions",
 		"message",
+		"model",
 		"name",
 		"owner",
 		"role",
+		"thinking",
 	]);
 	assert.match(schema.properties.join.description ?? "", /Defaults to true/);
-	assert.match(schema.properties.mentions.description ?? "", /trigger on send/);
+	assert.match(schema.properties.mentions.description ?? "", /mention on send/);
+	assert.match(schema.properties.model.description ?? "", /started by add/);
+	assert.match(schema.properties.thinking.description ?? "", /started by add/);
+	assert.match(schema.properties.destroy_time.description ?? "", /started by add/);
+	assert.equal(schema.properties.cwd.description, undefined);
+	assert.equal(group.promptGuidelines?.length, 1);
 });
 
 test("group_ops create joins creator as owner by default and supports join, owner, and members", async () => {
@@ -3312,7 +3324,7 @@ test("group_ops create joins creator as owner by default and supports join, owne
 	assert.ok(!management.content.includes("默认群"));
 	assert.deepEqual(
 		pi.messages.find((entry) => entry.message.customType === GROUP_MANAGEMENT)?.options,
-		{ deliverAs: "steer", triggerTurn: false },
+		{ deliverAs: "followUp", triggerTurn: false },
 	);
 	assert.deepEqual((hc.docs.get(memberStateDocName("5e6f70"))?.value as any).groups[gid], {
 		seenSeq: 0,
@@ -3410,98 +3422,70 @@ test("group_ops create joins creator as owner by default and supports join, owne
 	assert.equal(Object.keys((hc.docs.get("gr.index")?.value as any).groups).length, groupsBefore);
 });
 
-test("agent starts a group member idle without an initial ask and falls back to first member owner", async () => {
+test("group_ops add without id starts an idle member with spawn options and falls back to first member owner", async () => {
 	cleanupGroupDirs();
 	const agentDir = tempDir("pi-herdr-agent-groups-");
 	const hc = new FakeHc({ events: true });
 	hc.terminals = groupTerminals();
 	const root = await setup({ hc, agentDir });
 	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(root.pi, {});
-	const agentTool = root.pi.tools.get("agent")!;
+	const gid = await createGroup(root.pi, { join: false });
 
-	const started = await agentTool.execute(
+	const added = await groupTool(root.pi).execute(
 		"call",
-		{ name: "alice", group: gid, role: "主持讨论" },
+		{
+			action: "add",
+			group: gid,
+			name: "alice",
+			role: "主持讨论",
+			model: "p/m2",
+			thinking: "low",
+			cwd: "sub",
+			destroy_time: 42,
+		},
 		undefined,
 		undefined,
 		context(),
 	);
-	const text = toolResultText(started);
-	assert.match(text, new RegExp(`^Started agent [0-9a-f]{6} in group ${gid}\\.$`));
-	const aliceId = String(started.details.id);
-	assert.equal(started.details.group, gid);
-	assert.equal((started.details as any).error, undefined);
+	const text = toolResultText(added);
+	assert.match(text, new RegExp(`^Added [0-9a-f]{6} to group ${gid}\\. [0-9a-f]{6} is now the group owner\\.$`));
+	const aliceId = String(added.details.id);
+	assert.equal(added.details.name, "alice");
 	const run = hc.callsOf("run").at(-1)!.params;
-	assert.equal((run.argv as string[]).includes("--session-id"), true);
-	assert.ok((run.argv as string[]).includes(`pi-${aliceId}`));
+	const argv = run.argv as string[];
+	assert.ok(argv.includes(`pi-${aliceId}`));
+	assert.ok(argv.includes("--model") && argv.includes("p/m2"));
+	assert.ok(argv.includes("--thinking") && argv.includes("low"));
+	assert.equal(run.name, "alice");
+	assert.equal(run.cwd, "D:\\repo\\sub");
+	assert.equal(run.env.PI_AGENT_DESTROY_TIME, "42");
+	// 闲置成员没有初始 ask；只有入群触发的 group_sync。
 	const aliceEntries = parseInboxMessages(hc.docs.get(inboxDocName(aliceId))?.value)
 		.map((entry) => parseInboxEntry(entry.text))
 		.filter(Boolean);
-	// 没有初始 ask；只有入群触发的 group_sync。
 	assert.equal(aliceEntries.length, 1);
 	assert.equal(aliceEntries[0]!.kind, "group_sync");
-	const groupAfterSpawn = hc.docs.get(groupDocName(gid))?.value as any;
-	assert.equal(groupAfterSpawn.owner, "5e6f70");
-	const aliceMember = groupAfterSpawn.members.find((member: any) => member.id === aliceId);
+	const docAfterSpawn = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.equal(docAfterSpawn.owner, aliceId);
+	const aliceMember = docAfterSpawn.members.find((member: any) => member.id === aliceId);
 	assert.equal(aliceMember.name, "alice");
 	assert.equal(aliceMember.role, "主持讨论");
+	assert.equal((hc.docs.get("gr.index")?.value as any).groups[gid].owner, aliceId);
 	await flush(60);
-	assert.ok(groupMessages(root.pi, GROUP_MANAGEMENT).at(-1)!.content.includes("主持讨论"));
 
-	// 参数组合错误在启动前就被拒绝。
+	// id 与创建参数不能同用；未知群/权限错误在拉起前拒绝。
 	const runCount = hc.callsOf("run").length;
-	const withPrompt = await agentTool.execute(
+	const withIdAndSpawn = await groupTool(root.pi).execute(
 		"call",
-		{ name: "bad", prompt: "do something", group: gid },
+		{ action: "add", group: gid, id: "aaaa", name: "bad" },
 		undefined,
 		undefined,
 		context(),
 	);
-	assert.equal(toolResultText(withPrompt), "Error: prompt cannot be used with group.");
-	const roleOnly = await agentTool.execute(
+	assert.equal(toolResultText(withIdAndSpawn), "Error: id cannot be combined with spawn options.");
+	const unknownGroup = await groupTool(root.pi).execute(
 		"call",
-		{ name: "bad", role: "x" },
-		undefined,
-		undefined,
-		context(),
-	);
-	assert.equal(toolResultText(roleOnly), "Error: role requires group.");
-	const noPrompt = await agentTool.execute(
-		"call",
-		{ name: "bad" },
-		undefined,
-		undefined,
-		context(),
-	);
-	assert.equal(toolResultText(noPrompt), "Error: prompt is required unless group is set.");
-	const resumeGroup = await agentTool.execute(
-		"call",
-		{ resume: "deadbe", prompt: "x", group: gid },
-		undefined,
-		undefined,
-		context(),
-	);
-	assert.equal(toolResultText(resumeGroup), "Error: group cannot be used with resume.");
-	const resumeRole = await agentTool.execute(
-		"call",
-		{ resume: "deadbe", prompt: "x", role: "x" },
-		undefined,
-		undefined,
-		context(),
-	);
-	assert.equal(toolResultText(resumeRole), "Error: role requires group.");
-	const resumeNoPrompt = await agentTool.execute(
-		"call",
-		{ resume: "deadbe" },
-		undefined,
-		undefined,
-		context(),
-	);
-	assert.equal(toolResultText(resumeNoPrompt), "Error: prompt is required unless group is set.");
-	const unknownGroup = await agentTool.execute(
-		"call",
-		{ name: "bad", group: "gfffff" },
+		{ action: "add", group: "gfffff", name: "bad" },
 		undefined,
 		undefined,
 		context(),
@@ -3509,25 +3493,7 @@ test("agent starts a group member idle without an initial ask and falls back to 
 	assert.equal(toolResultText(unknownGroup), "Error: no group with id 'gfffff'.");
 	assert.equal(hc.callsOf("run").length, runCount);
 
-	// 无群主的空群：直接启动的新成员成为群主，返回明确告知。
-	const emptyGid = await createGroup(root.pi, { join: false });
-	const bobStarted = await agentTool.execute(
-		"call",
-		{ name: "bob", group: emptyGid, role: "第一位" },
-		undefined,
-		undefined,
-		context(),
-	);
-	const bobId = String(bobStarted.details.id);
-	assert.equal(
-		toolResultText(bobStarted),
-		`Started agent ${bobId} in group ${emptyGid}. ${bobId} is now the group owner.`,
-	);
-	const bobDoc = hc.docs.get(groupDocName(emptyGid))?.value as any;
-	assert.equal(bobDoc.owner, bobId);
-	assert.equal((hc.docs.get("gr.index")?.value as any).groups[emptyGid].owner, bobId);
-
-	// 普通成员不能通过 agent 直接往群里启动新成员；建群者可以。
+	// 普通成员不能往群里加人；建群者可以，并可直接加已有 agent。
 	const memberGid = await createGroup(root.pi, {
 		join: false,
 		owner: "bbbb",
@@ -3540,22 +3506,67 @@ test("agent starts a group member idle without an initial ask and falls back to 
 	});
 	await memberA.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
 	await flush(60);
-	const denied = await memberA.pi.tools.get("agent")!.execute(
+	const denied = await groupTool(memberA.pi).execute(
 		"call",
-		{ name: "newbie", group: memberGid },
+		{ action: "add", group: memberGid, name: "newbie" },
 		undefined,
 		undefined,
 		context(),
 	);
 	assert.equal(toolResultText(denied), `Error: you are not the owner or creator of group '${memberGid}'.`);
-	const rootCreated = await agentTool.execute(
+	const rootExisting = await groupTool(root.pi).execute(
 		"call",
-		{ name: "carol", group: memberGid },
+		{ action: "add", group: memberGid, id: "cccc", role: "外部" },
 		undefined,
 		undefined,
 		context(),
 	);
-	assert.match(toolResultText(rootCreated), new RegExp(`^Started agent [0-9a-f]{6} in group ${memberGid}\\.$`));
+	assert.equal(toolResultText(rootExisting), `Error: agent 'cccc' is not running.`);
+});
+
+test("group_ops add spawn failure leaves no membership behind and kills the terminal if the group vanishes", async () => {
+	cleanupGroupDirs();
+	const agentDir = tempDir("pi-herdr-agent-groups-");
+	const hc = new FakeHc({ events: true });
+	hc.terminals = groupTerminals();
+	const root = await setup({ hc, agentDir });
+	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
+	const gid = await createGroup(root.pi, {});
+	const before = structuredClone(hc.docs.get(groupDocName(gid))?.value);
+	const realRun = hc.run.bind(hc);
+	hc.run = async () => {
+		throw new HcError("spawn_failed", "cannot start");
+	};
+	const failed = await groupTool(root.pi).execute(
+		"call",
+		{ action: "add", group: gid, name: "alice", role: "主持" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.match(toolResultText(failed), /^Error: /);
+	const after = hc.docs.get(groupDocName(gid))?.value as any;
+	assert.deepEqual(after.members, (before as any).members);
+	assert.equal(after.owner, (before as any).owner);
+	assert.equal(after.rosterVersion, (before as any).rosterVersion);
+	assert.equal(hc.callsOf("kill").length, 0);
+
+	// 启动期间群被删除：子终端必须被回收。
+	hc.run = async (params) => {
+		const result = await realRun(params);
+		await hc.docSet(groupDocName(gid), null, hc.docs.get(groupDocName(gid))!.version);
+		return result;
+	};
+	const vanished = await groupTool(root.pi).execute(
+		"call",
+		{ action: "add", group: gid, name: "bob", role: "主持" },
+		undefined,
+		undefined,
+		context(),
+	);
+	assert.equal(toolResultText(vanished), `Error: no group with id '${gid}'.`);
+	assert.equal(hc.callsOf("kill").length, 1);
+	assert.equal(hc.callsOf("kill")[0]!.params.terminal, "t10");
 });
 
 test("group_ops send triggers explicit mentions and merges body mentions", async () => {
@@ -3603,7 +3614,12 @@ test("group_ops send triggers explicit mentions and merges body mentions", async
 	await flush(60);
 	const chatA = groupMessages(childA.pi, GROUP_MESSAGE).at(-1)!;
 	assert.ok(chatA.content.includes('seq="1"'));
-	assert.ok(chatA.content.includes(`Reply with group_ops send using group="${gid}". Use mentions to trigger members.`));
+	assert.ok(chatA.content.includes(`Reply with group_ops send using group="${gid}".`));
+	assert.deepEqual(
+		childA.pi.messages.find((entry) => entry.message.customType === GROUP_MESSAGE)?.options,
+		{ deliverAs: "followUp", triggerTurn: true },
+	);
+	assert.ok(!chatA.content.includes("Use mentions to trigger members."));
 	assert.equal(groupMessages(childB.pi, GROUP_MESSAGE).length, 1);
 
 	// 去重、trim、自己 mention 自己忽略。
@@ -3680,66 +3696,15 @@ test("group_ops send triggers explicit mentions and merges body mentions", async
 });
 
 
-test("agent group spawn failure leaves no membership behind", async () => {
-	cleanupGroupDirs();
-	const agentDir = tempDir("pi-herdr-agent-groups-");
-	const hc = new FakeHc({ events: true });
-	hc.terminals = groupTerminals();
-	const root = await setup({ hc, agentDir });
-	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(root.pi, {});
-	const before = structuredClone(hc.docs.get(groupDocName(gid))?.value);
-	hc.run = async () => {
-		throw new HcError("spawn_failed", "cannot start");
-	};
-	const failed = await root.pi.tools.get("agent")!.execute(
-		"call",
-		{ name: "alice", group: gid, role: "主持" },
-		undefined,
-		undefined,
-		context(),
-	);
-	assert.match(toolResultText(failed), /^Error: /);
-	const after = hc.docs.get(groupDocName(gid))?.value as any;
-	assert.deepEqual(after.members, (before as any).members);
-	assert.equal(after.owner, (before as any).owner);
-	assert.equal(after.rosterVersion, (before as any).rosterVersion);
-	assert.equal(hc.callsOf("kill").length, 0);
-});
-
-test("agent group spawn kills the new terminal if membership can no longer be added", async () => {
-	cleanupGroupDirs();
-	const agentDir = tempDir("pi-herdr-agent-groups-");
-	const hc = new FakeHc({ events: true });
-	hc.terminals = groupTerminals();
-	const root = await setup({ hc, agentDir });
-	await root.pi.emit("session_start", { type: "session_start", reason: "startup" }, context());
-	const gid = await createGroup(root.pi, {});
-	const originalRun = hc.run.bind(hc);
-	hc.run = async (params) => {
-		const result = await originalRun(params);
-		// 启动期间群被删除：子终端必须被回收。
-		await hc.docSet(groupDocName(gid), null, hc.docs.get(groupDocName(gid))!.version);
-		return result;
-	};
-	const failed = await root.pi.tools.get("agent")!.execute(
-		"call",
-		{ name: "alice", group: gid, role: "主持" },
-		undefined,
-		undefined,
-		context(),
-	);
-	assert.equal(toolResultText(failed), `Error: no group with id '${gid}'.`);
-	assert.equal(hc.callsOf("kill").length, 1);
-	assert.equal(hc.callsOf("kill")[0]!.params.terminal, "t10");
-});
-
-
-test("default agent names are hidden in TUI labels", () => {
+test("default agent names are hidden in TUI labels and collapsed labels omit ids", () => {
 	assert.equal(agentLabel("aaaa", "alice"), "alice (aaaa)");
+	assert.equal(agentLabel("aaaa", "alice", false), "alice");
 	assert.equal(agentLabel("aaaa", "aaaa"), "aaaa");
 	assert.equal(agentLabel("aaaa", "π - workspace"), "aaaa");
 	assert.equal(agentLabel("aaaa", "(root)"), "aaaa");
+	assert.equal(groupLabel("g12345", "方案评审"), "方案评审 (g12345)");
+	assert.equal(groupLabel("g12345", "方案评审", false), "方案评审");
+	assert.equal(groupLabel("g12345", undefined, false), "g12345");
 	assert.equal(meaningfulAgentName("aaaa", "π - root"), undefined);
 	assert.equal(meaningfulAgentName("aaaa", "  "), undefined);
 	assert.equal(meaningfulAgentName("aaaa", "主持人"), "主持人");
@@ -3886,7 +3851,7 @@ test("group model-visible messages omit agent names and tool results use ids onl
 	assert.ok(!mgmt.content.includes("机密群名"));
 });
 
-test("idle notice flushes unread group history to the owner before the notice", async () => {
+test("idle notice does not inject unread group history to the owner", async () => {
 	cleanupGroupDirs();
 	const agentDir = tempDir("pi-herdr-agent-groups-");
 	const hc = new FakeHc({ events: true });
@@ -3914,71 +3879,86 @@ test("idle notice flushes unread group history to the owner before the notice", 
 	await flush(60);
 	await childA.pi.emit("agent_settled", { type: "agent_settled" }, context());
 	await waitUntil(() =>
-		root.pi.messages.some((entry) => [GROUP_MESSAGE, GROUP_NOTICE].includes(String(entry.message.customType))),
+		root.pi.messages.some((entry) => entry.message.customType === GROUP_NOTICE),
 	);
 	await flush(60);
-	const rootMsgs = root.pi.messages.filter((entry) =>
-		[GROUP_MESSAGE, GROUP_NOTICE].includes(String(entry.message.customType)),
-	);
-	const chatIndex = rootMsgs.findIndex((entry) => entry.message.customType === GROUP_MESSAGE);
-	const noticeIndex = rootMsgs.findIndex((entry) => entry.message.customType === GROUP_NOTICE);
-	assert.ok(chatIndex >= 0, "owner did not receive unread group history");
-	assert.ok(noticeIndex > chatIndex, "idle notice should follow unread history");
-	const chat = rootMsgs[chatIndex]!;
-	assert.ok(String(chat.message.content).includes("成员发出的历史消息"));
-	assert.ok(!/name="/.test(String(chat.message.content)));
-	assert.ok(String(chat.message.content).includes(`<group_messages group="${gid}">`));
-	const notice = rootMsgs[noticeIndex]!;
-	assert.equal((notice.message.details as any).kind, "idle");
-	assert.equal((notice.message.details as any).groupName, "静默测试");
-	assert.deepEqual(chat.options, { deliverAs: "steer", triggerTurn: false });
-	assert.deepEqual(notice.options, { deliverAs: "steer", triggerTurn: true });
+	assert.equal(groupMessages(root.pi, GROUP_MESSAGE).length, 0);
+	const notices = groupMessages(root.pi, GROUP_NOTICE);
+	assert.equal(notices.at(-1)!.details.kind, "idle");
+	assert.equal(notices.at(-1)!.details.groupName, "静默测试");
+	const noticeEntry = root.pi.messages.find((entry) => entry.message.customType === GROUP_NOTICE);
+	assert.deepEqual(noticeEntry?.options, { deliverAs: "followUp", triggerTurn: true });
 	const gp = hc.docs.get(memberStateDocName("5e6f70"))?.value as any;
-	assert.equal(gp.groups[gid].seenSeq, 1);
-	assert.ok(!rootMsgs.some((entry) => String(entry.message.content).includes("静默测试")));
+	// 没被 @ 不推进游标；之后被 @ 时这段历史仍会随未读增量注入。
+	assert.equal(gp.groups[gid].seenSeq, 0);
+	assert.ok(!groupMessages(root.pi, GROUP_NOTICE).some((entry) => entry.content.includes("静默测试")));
 });
 
 
-test("group TUI call lines show group names and send result is hidden on success", () => {
+test("group TUI call lines prioritize targets, collapse names, and show ids when expanded", () => {
 	const theme: any = {
 		fg: (_token: string, text: string) => text,
 		bg: (_token: string, text: string) => text,
 		bold: (text: string) => text,
 	};
-	const context: any = { expanded: false, keyHint: () => "ctrl+o to expand" };
+	const collapsed: any = { expanded: false, keyHint: () => "ctrl+o to expand" };
+	const expanded: any = { expanded: true, keyHint: () => "ctrl+o to expand" };
 	const resolveGroupName = (id: string) => (id === "g12345" ? "方案评审" : undefined);
-	const sendCall = createGroupOpsRenderCall(resolveGroupName)(
-		{ action: "send", group: "g12345", message: "hello", mentions: ["aaaa"] },
+	const resolveName = (id: string) =>
+		id === "aaaa" ? "alice" : id === "bbbb" ? "bob" : undefined;
+
+	const sendCall = createGroupOpsRenderCall(resolveGroupName, resolveName)(
+		{ action: "send", group: "g12345", message: "hello", mentions: ["aaaa", "bbbb"] },
 		theme,
-		context,
+		collapsed,
 	)
 		.render(120)
 		.map((line) => line.trim());
-	assert.ok(sendCall[0]!.includes("group_ops send 方案评审 (g12345) @aaaa"), sendCall[0]);
+	assert.equal(sendCall[0], "group_ops send @alice @bob · 方案评审");
 	assert.ok(sendCall.some((line) => line === "hello"));
-	const addCall = createGroupOpsRenderCall(resolveGroupName)(
+
+	const sendExpanded = createGroupOpsRenderCall(resolveGroupName, resolveName)(
+		{ action: "send", group: "g12345", message: "hello", mentions: ["aaaa", "bbbb"] },
+		theme,
+		expanded,
+	)
+		.render(120)
+		.map((line) => line.trim());
+	assert.equal(sendExpanded[0], "group_ops send @alice (aaaa) @bob (bbbb) · 方案评审 (g12345)");
+
+	const addCall = createGroupOpsRenderCall(resolveGroupName, resolveName)(
 		{ action: "add", group: "g12345", id: "aaaa" },
 		theme,
-		context,
+		collapsed,
 	)
 		.render(120)
 		.map((line) => line.trim());
-	assert.equal(addCall[0], "group_ops add 方案评审 (g12345) aaaa");
-	const unknownCall = createGroupOpsRenderCall(resolveGroupName)(
+	assert.equal(addCall[0], "group_ops add alice · 方案评审");
+
+	const addExpanded = createGroupOpsRenderCall(resolveGroupName, resolveName)(
+		{ action: "add", group: "g12345", id: "aaaa" },
+		theme,
+		expanded,
+	)
+		.render(120)
+		.map((line) => line.trim());
+	assert.equal(addExpanded[0], "group_ops add alice (aaaa) · 方案评审 (g12345)");
+
+	const unknownCall = createGroupOpsRenderCall(resolveGroupName, resolveName)(
 		{ action: "send", group: "gzzzzz", message: "hello" },
 		theme,
-		context,
+		collapsed,
 	)
 		.render(120)
 		.map((line) => line.trim());
 	assert.equal(unknownCall[0], "group_ops send gzzzzz");
 
-	const agentRenderers = createAgentLaunchRenderers(() => undefined, resolveGroupName);
+	const agentRenderers = createAgentLaunchRenderers(() => undefined);
 	const launchLines = agentRenderers
-		.renderCall!({ name: "alice", group: "g12345", role: "主持" }, theme, context)
+		.renderCall!({ name: "alice", prompt: "主持" }, theme, collapsed)
 		.render(120)
 		.map((line) => line.trim());
-	assert.ok(launchLines[0]!.includes("agent alice in 方案评审 (g12345)"), launchLines[0]);
+	assert.equal(launchLines[0], "agent alice");
 	assert.ok(launchLines.some((line) => line === "主持"));
 
 	const hidden = groupOpsResultRenderer(
@@ -4004,63 +3984,87 @@ test("group TUI call lines show group names and send result is hidden on success
 	assert.ok(otherLine.includes("Added aaaa to group g12345."));
 });
 
-test("group message TUI shows seq first, direction sender -> mention targets, and owner badge", () => {
+test("group message TUI shows seq first, direction sender -> mention targets, owner badge, and collapse ids", () => {
 	const theme: any = {
 		fg: (_token: string, text: string) => text,
 		bg: (_token: string, text: string) => text,
 		bold: (text: string) => text,
 	};
+	const message = {
+		customType: GROUP_MESSAGE,
+		content: "<group_messages>xml</group_messages>",
+		display: true,
+		details: {
+			groupId: "g12345",
+			groupName: "方案评审",
+			owner: "aaaa",
+			members: [
+				{ id: "aaaa", name: "alice" },
+				{ id: "bbbb", name: "bob" },
+			],
+			messages: [
+				{ seq: 2, from: "aaaa", name: "alice", at: 0, body: "先做接口", mentions: ["bbbb"] },
+				{ seq: 3, from: "bbbb", name: "bob", at: 0, body: "同意", mentions: [] },
+			],
+		},
+	};
 	const card = groupMessageRenderer(
-		{
-			customType: GROUP_MESSAGE,
-			content: "<group_messages>xml</group_messages>",
-			display: true,
-			details: {
-				groupId: "g12345",
-				groupName: "方案评审",
-				owner: "aaaa",
-				members: [
-					{ id: "aaaa", name: "alice" },
-					{ id: "bbbb", name: "bob" },
-				],
-				messages: [
-					{ seq: 2, from: "aaaa", name: "alice", at: 0, body: "先做接口", mentions: ["bbbb"] },
-					{ seq: 3, from: "bbbb", name: "bob", at: 0, body: "同意", mentions: [] },
-				],
-			},
-		} as any,
+		message as any,
 		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
 		theme as any,
 	)!;
 	const lines = card.render(120).map((line) => line.trim());
-	assert.ok(lines.some((line) => line.includes("group_message") && line.includes("方案评审 (g12345)")), lines.join("\n"));
-	assert.ok(lines.includes("#2  alice (aaaa) · owner → @bob (bbbb)"), lines.join("\n"));
-	assert.ok(lines.includes("#3  bob (bbbb) → (no mention)"), lines.join("\n"));
+	assert.ok(lines.some((line) => line.includes("group_message") && line.includes("方案评审") && !line.includes("(g12345)")), lines.join("\n"));
+	assert.ok(lines.includes("#2  alice · owner → @bob"), lines.join("\n"));
+	assert.ok(lines.includes("#3  bob → (no mention)"), lines.join("\n"));
 	assert.ok(!lines.some((line) => line.includes("<group_message")), lines.join("\n"));
 
+	const expandedCard = groupMessageRenderer(
+		message as any,
+		{ expanded: true, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
+		theme as any,
+	)!;
+	const expandedLines = expandedCard.render(120).map((line) => line.trim());
+	assert.ok(expandedLines.some((line) => line.includes("group_message") && line.includes("方案评审 (g12345)")), expandedLines.join("\n"));
+	assert.ok(expandedLines.includes("#2  alice (aaaa) · owner → @bob (bbbb)"), expandedLines.join("\n"));
+	assert.ok(expandedLines.includes("#3  bob (bbbb) → (no mention)"), expandedLines.join("\n"));
+
+	const managementData = {
+		customType: GROUP_MANAGEMENT,
+		content: "<group_management/>",
+		display: true,
+		details: {
+			groupId: "g12345",
+			groupName: "方案评审",
+			owner: "aaaa",
+			you: { id: "aaaa", name: "alice", role: "主持" },
+			members: [
+				{ id: "aaaa", name: "alice", role: "主持" },
+				{ id: "bbbb", name: "bob", role: "实现" },
+			],
+			changes: [],
+		},
+	};
 	const management = groupManagementRenderer(
-		{
-			customType: GROUP_MANAGEMENT,
-			content: "<group_management/>",
-			display: true,
-			details: {
-				groupId: "g12345",
-				groupName: "方案评审",
-				owner: "aaaa",
-				you: { id: "aaaa", name: "alice", role: "主持" },
-				members: [
-					{ id: "aaaa", name: "alice", role: "主持" },
-					{ id: "bbbb", name: "bob", role: "实现" },
-				],
-				changes: [],
-			},
-		} as any,
+		managementData as any,
 		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
 		theme as any,
 	)!;
 	const ml = management.render(120).map((line) => line.trim());
-	assert.ok(ml.some((line) => line.includes("you: alice (aaaa) · owner")), ml.join("\n"));
-	assert.ok(ml.some((line) => line.includes("- alice (aaaa) · owner")), ml.join("\n"));
+	const mlHeader = ml.find((line) => line.includes("group_management")) ?? "";
+	assert.ok(mlHeader.includes("方案评审") && !mlHeader.includes("←") && !mlHeader.includes("(g12345)"), ml.join("\n"));
+	assert.ok(ml.some((line) => line.includes("you: alice · owner")), ml.join("\n"));
+	assert.ok(ml.some((line) => line.includes("- alice · owner")), ml.join("\n"));
+
+	const managementExpanded = groupManagementRenderer(
+		managementData as any,
+		{ expanded: true, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
+		theme as any,
+	)!;
+	const mle = managementExpanded.render(120).map((line) => line.trim());
+	assert.ok(mle.some((line) => line.includes("group_management") && line.includes("方案评审 (g12345)")), mle.join("\n"));
+	assert.ok(mle.some((line) => line.includes("you: alice (aaaa) · owner")), mle.join("\n"));
+	assert.ok(mle.some((line) => line.includes("- alice (aaaa) · owner")), mle.join("\n"));
 });
 
 

@@ -2,13 +2,14 @@
  * 群通知卡片 —— transcript 里的自定义消息（`pi.sendMessage` + `registerMessageRenderer`）。
  *
  * 展示位置：对话流里一张独立的卡片，用于被移出群、群解散、全员停止通知。
- * 效果：
+ * 效果（折叠）：
  *
- *   group_notice  ← 方案评审 (g1a2b3) · idle
+ *   group_notice  ← 方案评审 · idle
  *   All members have stopped. No one is mentioned.
  *
- * 不折叠；整块铺 `customMessageBg`，头行标签 `toolTitle` 加粗，群名/kind 与正文 `muted`/`dim`。
- * 卡片正文用可读的说明句子，不直接展示模型看到的 XML。
+ * 展开（ctrl+o）时群名附 id：`方案评审 (g1a2b3)`。不折叠；整块铺 `customMessageBg`，
+ * 头行标签 `toolTitle` 加粗，群名/kind 与正文 `muted`/`dim`。卡片正文用可读的说明句子，
+ * 不直接展示模型看到的 XML。
  */
 
 import type { MessageRenderer } from "@earendil-works/pi-coding-agent";
@@ -20,14 +21,18 @@ import { groupLabel } from "./names.ts";
 export const GROUP_NOTICE = "pi-herdr-agent:group-notice";
 
 /** 渲染器本体。 */
-export const groupNoticeRenderer: MessageRenderer<GroupNoticeDetails> = (message, _options, theme) => {
+export const groupNoticeRenderer: MessageRenderer<GroupNoticeDetails> = (message, options, theme) => {
 	const details = message.details;
 	const gid = details?.groupId ?? "?";
 	const kind = details?.kind ?? "notice";
 	const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
 	const label = theme.fg("toolTitle", theme.bold("group_notice"));
 	box.addChild(
-		new Text(`${label}  ${theme.fg("muted", `← ${groupLabel(gid, details?.groupName)}`)}${theme.fg("dim", ` · ${kind}`)}`, 0, 0),
+		new Text(
+			`${label}  ${theme.fg("muted", `← ${groupLabel(gid, details?.groupName, Boolean(options.expanded))}`)}${theme.fg("dim", ` · ${kind}`)}`,
+			0,
+			0,
+		),
 	);
 	const body =
 		details?.kind === "removed"

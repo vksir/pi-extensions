@@ -64,9 +64,7 @@ export const piHerdrAgentPrompt = {
 			// 常驻·工具声明。参数规则只在参数描述里，这里不再复述。
 			description: "Start a sub-agent in its own terminal. It runs a separate pi session.",
 			parameters: {
-				prompt: "The task for the sub-agent. Required unless group is set.",
-				group: "Group id to start the new agent in. It starts idle and waits for a group mention. Cannot be used with resume.",
-				role: "Member role in the group. Free text.",
+				prompt: "The task for the sub-agent.",
 				name: "Sidebar name: 1-32 chars of a-z, 0-9, '.', '_' or '-', unique among running agents. Defaults to the agent id.",
 				model: "Model as provider/id or a fuzzy name. Defaults to your current model.",
 				thinking: "Thinking level. Defaults to yours.",
@@ -95,19 +93,23 @@ export const piHerdrAgentPrompt = {
 				"Create and manage group chats. create starts a group, joining the creator as owner by default. " +
 				"join, owner, and members set the roster. The first member becomes owner if none is set. " +
 				"add, remove, and role change members. owner sets the group owner. " +
-				"send posts a message and triggers members in mentions. list and show query groups. " +
+				"send posts a message. list and show query groups. " +
 				"delete removes a group. Only the group owner or creator can change members. Only members can send.",
 			parameters: {
 				action: "One of: create, add, remove, role, owner, send, list, show, delete.",
 				group: "Group id. Required for add, remove, role, owner, send, show, and delete.",
-				name: "Group name for create. Display only.",
+				name: "Group name for create, or name when add starts a new agent. Display only.",
 				id: "Agent id for add, remove, role, and owner.",
 				role: "A member's role on add and role. Free text. Omit on role to clear it.",
 				join: "Whether the creator joins on create. Defaults to true.",
 				owner: "Agent id to make owner on create. Must be a member.",
 				members: "Agent ids to add on create.",
 				message: "Message for send.",
-				mentions: "Member ids to trigger on send.",
+				mentions: "Member ids to mention on send.",
+				model: "Model as provider/id or a fuzzy name for an agent started by add. Defaults to your current model.",
+				thinking: "Thinking level for an agent started by add. Defaults to yours.",
+				destroy_time:
+					"Seconds of idleness before an agent started by add is destroyed. Default 180. 0 never destroys it.",
 			},
 		},
 	},
@@ -162,6 +164,11 @@ export const piHerdrAgentPrompt = {
 			agentOps:
 				"Never sleep, poll, or wait for an agent you started or messaged. " +
 				"Its reply arrives automatically as a message when it finishes.",
+			groupOps:
+				"To start a group chat: call group_ops create, then group_ops add for each member. " +
+				"Pass id to add an existing agent, or omit id to start a new idle agent. " +
+				"Members stay idle until mentioned. Use group_ops send with mentions to trigger members. " +
+				"Only mentioned members are woken and receive the unread group history.",
 		},
 	},
 
@@ -170,13 +177,6 @@ export const piHerdrAgentPrompt = {
 	results: {
 		/** 每次调用。`agent` 启动成功。 */
 		startedAgent: (id: string, name: string) => `Started agent ${id} as '${name}'.`,
-
-		/** 每次调用。`agent` 直接启动为群成员。 */
-		startedGroupMember: (id: string, group: string) => `Started agent ${id} in group ${group}.`,
-
-		/** 每次调用。`agent` 直接启动为群成员并成为群主。 */
-		startedGroupMemberOwner: (id: string, group: string) =>
-			`Started agent ${id} in group ${group}. ${id} is now the group owner.`,
 
 		/** 每次调用。`agent` resume 成功。 */
 		resumedAgent: (id: string, name: string) => `Resumed agent ${id} as '${name}'.`,
@@ -250,14 +250,8 @@ export const piHerdrAgentPrompt = {
 		groupShowMember: (id: string, role?: string) => (role ? `- ${id}: ${role}` : `- ${id}`),
 
 		errors: {
-			/** 每次调用。`agent` 缺少 prompt 且未指定 group。 */
-			promptRequired: () => "prompt is required unless group is set.",
-			/** 每次调用。`agent` 同时传了 prompt 与 group。 */
-			promptWithGroup: () => "prompt cannot be used with group.",
-			/** 每次调用。`agent` 传了 role 但没有 group。 */
-			roleRequiresGroup: () => "role requires group.",
-			/** 每次调用。`agent` resume 时传了 group。 */
-			groupWithResume: () => "group cannot be used with resume.",
+			/** 每次调用。`agent` 缺少 prompt。 */
+			promptRequired: () => "prompt is required.",
 			/** 每次调用。 */
 			idRequired: (action: string) => `id is required for ${action}.`,
 			/** 每次调用。 */
@@ -322,6 +316,8 @@ export const piHerdrAgentPrompt = {
 			groupMessageTooLarge: (group: string) => `message is too large for group '${group}'.`,
 			/** 每次调用。`group_ops create` 指定的 owner 不在初始成员表中。 */
 			ownerNotMember: (id: string) => `owner '${id}' must be a member of the group.`,
+			/** 每次调用。`group_ops add` 同时传了已有 agent id 与创建新 agent 的参数。 */
+			spawnWithId: () => "id cannot be combined with spawn options.",
 		},
 	},
 
@@ -349,9 +345,7 @@ export const piHerdrAgentPrompt = {
 				lines.push("  </group_message>");
 			}
 			lines.push("  <note>");
-			lines.push(
-				`    Reply with group_ops send using group="${attr(groupId)}". Use mentions to trigger members.`,
-			);
+			lines.push(`    Reply with group_ops send using group="${attr(groupId)}".`);
 			lines.push("  </note>");
 			lines.push("</group_messages>");
 			return lines.join("\n");

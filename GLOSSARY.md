@@ -268,7 +268,7 @@ _Avoid_: 映射表、registry、session 映射
 _Avoid_: 频道、房间、team
 
 **群主 (owner)**：
-对群负责的群成员。`group_ops create` 默认让建群者入群并成为群主；`join:false` 未指定 `owner` 时第一个成员自动成为群主，可用 `group_ops owner` 转让给当前成员。群主终止时群自动删除；全员停止且无待处理 `@` 时收到静默通知。
+对群负责的群成员。`group_ops create` 默认让建群者入群并成为群主；`join:false` 未指定 `owner` 时第一个成员自动成为群主，可用 `group_ops owner` 转让给当前成员。`group_ops add` 可加已有 agent（传 `id`），也可不传 `id` 直接拉起一个闲置新成员（可带 `name` / `model` / `thinking` / `cwd` / `destroy_time`）。群主终止时群自动删除；全员停止且无待处理 `@` 时收到静默通知。
 _Avoid_: admin、创建者、群管理员
 
 **管理信息 (group management info)**：
@@ -276,9 +276,9 @@ _Avoid_: admin、创建者、群管理员
 _Avoid_: 群配置、roster 快照、成员列表（指代不清时用全称）
 
 **群消息 (group message)**：
-群聊里的一条发言（seq、发送方 id/名称、时间、正文、mentions）。可用 `group_ops send` 的 `mentions` 指定触发成员，也兼容正文 `@id` / `@name`；被 mention 的成员只收到自己游标之后的未读增量；历史超过 `groupHistoryMaxBytes`（默认 50 KiB）时从最旧端整条移入 `pi-herdr-agent/groups/<gid>.log` 归档文件，保留最新消息。
+群聊里的一条发言（seq、发送方 id/名称、时间、正文、mentions）。可用 `group_ops send` 的 `mentions` 指定触发成员，也兼容正文 `@id` / `@name`；只有被 mention 的成员才会被触发并收到自己游标之后的未读增量（含未读的普通群消息）；历史超过 `groupHistoryMaxBytes`（默认 50 KiB）时从最旧端整条移入 `pi-herdr-agent/groups/<gid>.log` 归档文件，保留最新消息。
 _Avoid_: 群聊记录、chat log
 
 **静默通知 (quiet notice)**：
-群内所有成员都停止轮次、没有待处理 `@` 且 `head > ownerNotifiedSeq` 时发给群主的一条 `kind="idle"` 群通知；同一 head 只通知一次。通知触发群主轮次前，先把群主游标之后的未读群历史静默注入其上下文（历史在前、通知在后）。
+群内所有成员都停止轮次、没有待处理 `@` 且 `head > ownerNotifiedSeq` 时发给群主的一条 `kind="idle"` 群通知；同一 head 只通知一次。静默通知不注入群历史（群历史只在被 @ 触发时注入）。
 _Avoid_: 空闲提醒、idle 通知
