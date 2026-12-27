@@ -3283,6 +3283,8 @@ test("group_ops schema exposes create roster, send mentions, and add spawn param
 	]);
 	assert.match(schema.properties.join.description ?? "", /Defaults to true/);
 	assert.match(schema.properties.mentions.description ?? "", /mention on send/);
+	assert.match(schema.properties.name.description ?? "", /1-32 chars of a-z, 0-9/);
+	assert.match(schema.properties.name.description ?? "", /unique among running agents/);
 	assert.match(schema.properties.model.description ?? "", /started by add/);
 	assert.match(schema.properties.thinking.description ?? "", /started by add/);
 	assert.match(schema.properties.destroy_time.description ?? "", /started by add/);
