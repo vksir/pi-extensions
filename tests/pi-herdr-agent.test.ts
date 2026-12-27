@@ -3333,7 +3333,8 @@ test("group_ops schema exposes create roster, send mentions, and add spawn param
 	]);
 	assert.match(schema.properties.join.description ?? "", /Defaults to true/);
 	assert.match(schema.properties.mentions.description ?? "", /mention on send/);
-	assert.match(schema.properties.name.description ?? "", /display name for an agent started by add/);
+	assert.match(schema.properties.name.description ?? "", /must be 1-32 chars of a-z, 0-9/);
+	assert.match(schema.properties.name.description ?? "", /unique among running agents/);
 	assert.match(schema.properties.model.description ?? "", /started by add/);
 	assert.match(schema.properties.thinking.description ?? "", /started by add/);
 	assert.match(schema.properties.destroy_time.description ?? "", /started by add/);
@@ -4135,8 +4136,8 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 	assert.ok(
 		header.includes("mention") &&
 			header.includes("alice → @you") &&
-			header.includes("bob") &&
-			header.includes("2 new"),
+			header.includes("2 new") &&
+			!header.includes("bob"),
 		lines.join("\n"),
 	);
 	assert.ok(!header.includes("方案评审") && !header.includes("g12345"), header);
@@ -4166,14 +4167,14 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 	assert.ok(
 		expandedHeader.includes("mention") &&
 			expandedHeader.includes("alice (aaaa) → @you") &&
-			expandedHeader.includes("bob (bbbb)"),
+			!expandedHeader.includes("bob (bbbb)"),
 		expandedLines.join("\n"),
 	);
 	assert.ok(expandedLines.includes("#2  alice (aaaa) · owner → @you"), expandedLines.join("\n"));
 	assert.ok(expandedLines.includes("#3  bob (bbbb) → (no mention)"), expandedLines.join("\n"));
 	assert.ok(expandedLines.includes("│ 先做接口"), expandedLines.join("\n"));
 
-	// 群主 stop 触发的合并卡：头行标 stop，列出所有发送方；没有 mention 时也显示 #! 行。
+	// 群主 stopped 触发的合并卡：头行只显示 stopped + 数量，不列发送方；没有 mention 时也显示 #! 行。
 	const idleCard = groupMessageRenderer(
 		{
 			...message,
@@ -4193,13 +4194,7 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 	)!;
 	const idleLines = idleCard.render(120).map((line) => line.trim());
 	const idleHeader = idleLines.find((line) => line.includes("group_message")) ?? "";
-	assert.ok(
-		idleHeader.includes("stopped") &&
-			idleHeader.includes("from alice, bob") &&
-			idleHeader.includes("2 new"),
-		idleHeader,
-	);
-	assert.ok(!idleHeader.includes("方案评审"), idleHeader);
+	assert.equal(idleHeader, "group_message  stopped · 2 new");
 	assert.ok(idleLines.some((line) => line.startsWith("#!")), idleLines.join("\n"));
 
 	// 多行正文：内部空行保留为 │ 轨道，不与消息之间的真空白混淆。

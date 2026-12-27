@@ -8,7 +8,7 @@
 ## 决策
 
 - **成员名唯一**：`group_ops add` 的 `name` 与 `agent` 工具同名同规则（`1-32` 位 `[a-z0-9._-]`、活终端间唯一），直接作为 hc 终端名、会话名、env `PI_AGENT_NAME` 与群成员显示名；非法返回 `invalid name`，重名由 hc 返回 name_taken。`resumeGroupMember`、`@name` 解析与 TUI 名字缓存都回到同一套 ASCII 规则；撤销 ADR-0025 的显示名/终端名解耦。
-- **来源标识**：`GroupChatDetails` 增加 `source: "mention" | "stopped"`；`group_message` 头行在标签后显示来源（accent）：`group_message  stopped  from chat-b, chat-a · 2 new` / `group_message  mention  alice → @you · 1 new`。`stopped` 用 `from` 明确后面是这批未读消息的发送方（去重），不是全部群员。
+- **来源标识**：`GroupChatDetails` 增加 `source: "mention" | "stopped"`；`group_message` 头行在标签后显示来源（accent）：`group_message  stopped · 2 new` / `group_message  mention  alice → @you · 1 new`。头行只突出谁 @ 了自己；普通发送方在每条消息的 `#seq 发送方 → 目标` 行里看。
 - **消息区排版（引用栏式）**：`#seq` 顶格加粗（accent）；消息正文每行带 `  │` 轨道（正文内空行保留为 `  │`），两条消息之间用真正的空行分隔，避免多行/空行/代码块内容混淆边界；idle notice 以 `#!` 顶格加粗合并在末尾且折叠时始终可见（不算消息序号）；只有 stopped 通知时只渲染头行 + `#!` 行，不打印原始 XML。
 - 提示词中 `group_ops.name` 的描述同步回命名约束（按 `docs/prompt-review.md` 先出对比表审核再改）。
 

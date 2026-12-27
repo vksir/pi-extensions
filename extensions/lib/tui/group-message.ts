@@ -2,13 +2,13 @@
  * 群聊未读消息卡片 —— transcript 里的自定义消息（`pi.sendMessage` + `registerMessageRenderer`）。
  *
  * 展示位置：对话流里一张独立的卡片，和 agent_message 卡片同级。
- * 头行不显示群名，突出触发来源（`mention` / `stopped`）、消息发送方与 `→ @you`；
+ * 头行不显示群名，突出触发来源（`mention` / `stopped`）；有人 @ 自己时显示 `<sender> → @you`；
  * 正文采用「引用栏式」：`#seq` 顶格加粗，正文每行带 `│` 轨道，正文内空行保留为 `│`，
  * 两条消息之间用真正的空行分隔；idle 通知以 `#!` 特殊标记顶格合并在卡片末尾。
  * 折叠只显示 name（无 name 显示 id），展开显示 `name (id)`。
  * 效果（折叠，群主 stopped 合并卡）：
  *
- *   group_message  stopped  from chat-b, chat-a · 2 new
+ *   group_message  stopped · 2 new
  *   #2  chat-b → (no mention)
  *     │ 我会睡到自然醒……
  *     │
@@ -90,18 +90,11 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 		const senderText = (id: string) =>
 			theme.fg("muted", agentLabel(id, nameById.get(id), expanded));
 		const mentioners = senderIds.filter((id) => mentionerIds.has(id));
-		const others = senderIds.filter((id) => !mentionerIds.has(id));
-		const summaryParts: string[] = [];
-		if (mentioners.length > 0) {
-			summaryParts.push(
-				`${mentioners.map(senderText).join(", ")}${theme.fg("accent", " → @you")}`,
-			);
-		}
-		if (others.length > 0) {
-			const othersText = others.map(senderText).join(", ");
-			summaryParts.push(mentioners.length > 0 ? othersText : `from ${othersText}`);
-		}
-		const summary = summaryParts.length > 0 ? `  ${summaryParts.join(theme.fg("dim", " · "))}` : "";
+		// 头行只突出谁 @ 了自己；普通发送方在每条消息的 `#seq 发送方 → 目标` 里看。
+		const summary =
+			mentioners.length > 0
+				? `  ${mentioners.map(senderText).join(", ")}${theme.fg("accent", " → @you")}`
+				: "";
 		const source = details?.source ? `  ${theme.fg("accent", details.source)}` : "";
 		const suffix = count > 0 ? ` · ${count} new` : "";
 		const head =

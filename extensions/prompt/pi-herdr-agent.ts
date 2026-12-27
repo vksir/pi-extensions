@@ -104,7 +104,7 @@ export const piHerdrAgentPrompt = {
 			parameters: {
 				action: "One of: create, add, remove, role, owner, send, list, show, delete.",
 				group: "Group id. Required for add, remove, role, owner, send, show, and delete.",
-				name: "Group name for create, or display name for an agent started by add. Defaults to the agent id. Display only.",
+				name: "Group name for create. For add without id, the new agent's name must be 1-32 chars of a-z, 0-9, '.', '_' or '-', unique among running agents. Defaults to the agent id. Display only.",
 				id: "Agent id for add, remove, role, and owner.",
 				role: "A member's role on add and role. Free text. Omit on role to clear it.",
 				join: "Whether the creator joins on create. Defaults to true.",
