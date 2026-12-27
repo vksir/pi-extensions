@@ -604,7 +604,7 @@ test("守则挂在 agent_ops / group_ops 上，agent 不再带守则", async () 
 	]);
 	assert.equal(group.promptGuidelines?.length, 1);
 	assert.match(group.promptGuidelines![0]!, /call group_ops create, then group_ops add/);
-	assert.match(group.promptGuidelines![0]!, /Only mentioned members are woken/);
+	assert.match(group.promptGuidelines![0]!, /owner also receives unread member messages/);
 });
 
 // ─── agent 拉起 ───
@@ -3853,7 +3853,7 @@ test("group model-visible messages omit agent names and tool results use ids onl
 	assert.ok(!mgmt.content.includes("机密群名"));
 });
 
-test("idle notice does not inject unread group history to the owner", async () => {
+test("idle notice injects unread group history to the owner before the notice", async () => {
 	cleanupGroupDirs();
 	const agentDir = tempDir("pi-herdr-agent-groups-");
 	const hc = new FakeHc({ events: true });
@@ -3870,7 +3870,14 @@ test("idle notice does not inject unread group history to the owner", async () =
 	const gid = await createGroup(root.pi, { name: "静默测试" });
 	await addMember(root.pi, gid, "aaaa", "成员");
 	await flush(60);
-	// 成员发一条不 mention 群主的消息，然后停止；owner 会收到 idle 通知。
+	// 群主先发一条自己的消息，再由成员发一条不 mention 群主的消息并停止。
+	await root.pi.tools.get("group_ops")!.execute(
+		"call",
+		{ action: "send", group: gid, message: "群主自己的开场" },
+		undefined,
+		undefined,
+		context(),
+	);
 	await childA.pi.tools.get("group_ops")!.execute(
 		"call",
 		{ action: "send", group: gid, message: "成员发出的历史消息" },
@@ -3884,16 +3891,25 @@ test("idle notice does not inject unread group history to the owner", async () =
 		root.pi.messages.some((entry) => entry.message.customType === GROUP_NOTICE),
 	);
 	await flush(60);
-	assert.equal(groupMessages(root.pi, GROUP_MESSAGE).length, 0);
-	const notices = groupMessages(root.pi, GROUP_NOTICE);
-	assert.equal(notices.at(-1)!.details.kind, "idle");
-	assert.equal(notices.at(-1)!.details.groupName, "静默测试");
-	const noticeEntry = root.pi.messages.find((entry) => entry.message.customType === GROUP_NOTICE);
-	assert.deepEqual(noticeEntry?.options, { deliverAs: "followUp", triggerTurn: true });
+	const rootMsgs = root.pi.messages.filter((entry) =>
+		[GROUP_MESSAGE, GROUP_NOTICE].includes(String(entry.message.customType)),
+	);
+	const chatIndex = rootMsgs.findIndex((entry) => entry.message.customType === GROUP_MESSAGE);
+	const noticeIndex = rootMsgs.findIndex((entry) => entry.message.customType === GROUP_NOTICE);
+	assert.ok(chatIndex >= 0, "owner did not receive unread group history");
+	assert.ok(noticeIndex > chatIndex, "idle notice should follow unread history");
+	const chat = rootMsgs[chatIndex]!;
+	assert.ok(String(chat.message.content).includes("成员发出的历史消息"));
+	assert.ok(!String(chat.message.content).includes("群主自己的开场"));
+	assert.ok(String(chat.message.content).includes(`<group_messages group="${gid}">`));
+	const notice = rootMsgs[noticeIndex]!;
+	assert.equal((notice.message.details as any).kind, "idle");
+	assert.equal((notice.message.details as any).groupName, "静默测试");
+	assert.deepEqual(chat.options, { deliverAs: "followUp", triggerTurn: false });
+	assert.deepEqual(notice.options, { deliverAs: "followUp", triggerTurn: true });
 	const gp = hc.docs.get(memberStateDocName("5e6f70"))?.value as any;
-	// 没被 @ 不推进游标；之后被 @ 时这段历史仍会随未读增量注入。
-	assert.equal(gp.groups[gid].seenSeq, 0);
-	assert.ok(!groupMessages(root.pi, GROUP_NOTICE).some((entry) => entry.content.includes("静默测试")));
+	assert.equal(gp.groups[gid].seenSeq, 2);
+	assert.ok(!rootMsgs.some((entry) => String(entry.message.content).includes("静默测试")));
 });
 
 

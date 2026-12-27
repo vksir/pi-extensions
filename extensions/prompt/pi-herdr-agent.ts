@@ -167,8 +167,8 @@ export const piHerdrAgentPrompt = {
 			groupOps:
 				"To start a group chat: call group_ops create, then group_ops add for each member. " +
 				"Pass id to add an existing agent, or omit id to start a new idle agent. " +
-				"Members stay idle until mentioned. Use group_ops send with mentions to trigger members. " +
-				"Only mentioned members are woken and receive the unread group history.",
+				"Members stay idle until mentioned. Use group_ops send with mentions to trigger members and deliver the unread group history. " +
+				"The owner also receives unread member messages with the quiet notice after everyone stops.",
 		},
 	},
 

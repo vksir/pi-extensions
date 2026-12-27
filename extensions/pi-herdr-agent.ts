@@ -1481,10 +1481,38 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 				sendGroupNoticeMessage(groupId, kind, { groupName: group?.name });
 				return true;
 			}
-			// 全员停止通知：不再顺带注入群聊历史；群历史只在被 @ 触发时注入。
+			// 全员停止通知：先把群主游标之后的未读成员消息补进上下文（历史 → 通知 → 回复），
+			// 否则群员不带 mention 的回复群主永远看不到；群消息仍用 followUp，忙时排到当前轮结束后。
 			const { group } = await readGroupWithName(groupId);
+			let chatSent = false;
 			if (group && group.members.some((member) => member.id === myId)) {
 				if (!(await flushGroupManagement(groupId))) return false;
+				const { state } = await readAgentGroupState(hc, myId);
+				const entry = state.groups[groupId] ?? { seenSeq: 0, rosterVersion: 0 };
+				const built = group.head > entry.seenSeq ? buildGroupChat(group, entry.seenSeq, myId) : undefined;
+				if (built && built.unread.length > 0) {
+					chatSent = sendGroupChatMessage(built.content, built.details, false);
+					if (!chatSent) return false;
+				}
+				sendGroupNoticeMessage(groupId, kind, {
+					groupName: group.name,
+					triggerTurn: true,
+				});
+				if (built) {
+					await updateAgentGroupState(hc, myId, (current) => {
+						current.groups[groupId] = { seenSeq: built.nextSeen, rosterVersion: group.rosterVersion };
+						return current;
+					});
+					myGroups.set(groupId, { seenSeq: built.nextSeen, rosterVersion: group.rosterVersion });
+					stopDestroyCountdown();
+					try {
+						await clearPendingMentions(hc, groupId, myId, built.nextSeen);
+					} catch (error) {
+						appendNote(`could not clear pending mention in ${groupId}: ${errorMessage(error)}`);
+					}
+					void syncGroupWatches();
+				}
+				return true;
 			}
 			sendGroupNoticeMessage(groupId, kind, { groupName: group?.name, triggerTurn: true });
 			return true;
