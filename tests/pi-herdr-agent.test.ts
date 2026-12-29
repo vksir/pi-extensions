@@ -604,7 +604,11 @@ test("守则挂在 agent_ops / group_ops 上，agent 不再带守则", async () 
 	]);
 	assert.equal(group.promptGuidelines?.length, 1);
 	assert.match(group.promptGuidelines![0]!, /call group_ops create, then group_ops add/);
+	assert.match(group.promptGuidelines![0]!, /always pass their ids in mentions/);
+	assert.match(group.promptGuidelines![0]!, /only mentioned members are woken/);
 	assert.match(group.promptGuidelines![0]!, /owner also receives unread member messages/);
+	const groupDescription = pi.tools.get("group_ops")?.description ?? "";
+	assert.ok(!/first member becomes owner/i.test(groupDescription), groupDescription);
 });
 
 // ─── agent 拉起 ───
@@ -4131,7 +4135,10 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 		{ expanded: false, outputPad: 0, keyHint: () => "ctrl+o to expand" } as any,
 		theme as any,
 	)!;
-	const lines = card.render(120).map((line) => line.trim());
+	const rawLines = card.render(120);
+	const bodyRaw = rawLines.find((line) => line.includes("先做接口")) ?? "";
+	assert.equal(bodyRaw.indexOf("│"), 1, `quote rail should be flush after card padding: ${JSON.stringify(bodyRaw)}`);
+	const lines = rawLines.map((line) => line.trim());
 	const header = lines.find((line) => line.includes("group_message")) ?? "";
 	assert.ok(
 		header.includes("mention") &&
@@ -4265,7 +4272,17 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 				{ id: "aaaa", name: "alice", role: "主持" },
 				{ id: "bbbb", name: "bob", role: "实现" },
 			],
-			changes: [],
+			changes: [
+				{
+					version: 1,
+					at: 0,
+					action: "member_added",
+					by: "aaaa",
+					id: "bbbb",
+					name: "bob",
+					role: "实现\n第二行",
+				},
+			],
 		},
 	};
 	const management = groupManagementRenderer(
@@ -4275,9 +4292,19 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 	)!;
 	const ml = management.render(120).map((line) => line.trim());
 	const mlHeader = ml.find((line) => line.includes("group_management")) ?? "";
-	assert.ok(mlHeader.includes("方案评审") && !mlHeader.includes("←") && !mlHeader.includes("(g12345)"), ml.join("\n"));
-	assert.ok(ml.some((line) => line.includes("you: alice · owner")), ml.join("\n"));
-	assert.ok(ml.some((line) => line.includes("- alice · owner")), ml.join("\n"));
+	assert.ok(
+		mlHeader.includes("方案评审") &&
+			mlHeader.includes("owner alice") &&
+			mlHeader.includes("1 change") &&
+			!mlHeader.includes("←") &&
+			!mlHeader.includes("(g12345)"),
+		ml.join("\n"),
+	);
+	assert.ok(ml.includes("│ + member added  bob — 实现"), ml.join("\n"));
+	assert.ok(ml.some((line) => line.includes("│") && line.includes("第二行")), ml.join("\n"));
+	assert.ok(ml.includes("│ members  2"), ml.join("\n"));
+	assert.ok(ml.includes("│   ★ alice · owner · you — 主持"), ml.join("\n"));
+	assert.ok(ml.includes("│   · bob — 实现"), ml.join("\n"));
 
 	const managementExpanded = groupManagementRenderer(
 		managementData as any,
@@ -4285,9 +4312,12 @@ test("group message TUI emphasizes source/senders/targets, bold #seq and #! noti
 		theme as any,
 	)!;
 	const mle = managementExpanded.render(120).map((line) => line.trim());
-	assert.ok(mle.some((line) => line.includes("group_management") && line.includes("方案评审 (g12345)")), mle.join("\n"));
-	assert.ok(mle.some((line) => line.includes("you: alice (aaaa) · owner")), mle.join("\n"));
-	assert.ok(mle.some((line) => line.includes("- alice (aaaa) · owner")), mle.join("\n"));
+	assert.ok(
+		mle.some((line) => line.includes("group_management") && line.includes("方案评审 (g12345)") && line.includes("owner alice (aaaa)")),
+		mle.join("\n"),
+	);
+	assert.ok(mle.includes("│   ★ alice (aaaa) · owner · you — 主持"), mle.join("\n"));
+	assert.ok(mle.includes("│   · bob (bbbb) — 实现"), mle.join("\n"));
 });
 
 

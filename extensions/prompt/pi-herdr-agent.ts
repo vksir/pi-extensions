@@ -97,7 +97,7 @@ export const piHerdrAgentPrompt = {
 			// 常驻·工具声明。群聊管理工具；群名只供人工查看，不进入模型文案。
 			description:
 				"Create and manage group chats. create starts a group, joining the creator as owner by default. " +
-				"join, owner, and members set the roster. The first member becomes owner if none is set. " +
+				"join, owner, and members set the roster. " +
 				"add, remove, and role change members. owner sets the group owner. " +
 				"send posts a message. list and show query groups. " +
 				"delete removes a group. Only the group owner or creator can change members. Only members can send.",
@@ -173,7 +173,7 @@ export const piHerdrAgentPrompt = {
 			groupOps:
 				"To start a group chat: call group_ops create, then group_ops add for each member. " +
 				"Pass id to add an existing agent, or omit id to start a new idle agent. " +
-				"Members stay idle until mentioned. Use group_ops send with mentions to trigger members and deliver the unread group history. " +
+				"When speaking to other members, always pass their ids in mentions: only mentioned members are woken and receive the unread group history. " +
 				"The owner also receives unread member messages with the quiet notice after everyone stops.",
 		},
 	},

@@ -1,5 +1,7 @@
 # 群成员名沿用 agent 规则与群消息来源标识
 
+> 正文轨道 `  │` 的缩进已由 [ADR-0028](0028-group-tui-quote-rail-management-card-and-mention-guideline.md) 改为顶格 `│`。
+
 ## 背景
 
 - 让 `group_ops add` 的 `name` 支持任意中文显示名后，群聊里的名字与 hc 终端 / herdr tab 显示名对不上；用户要求成员名保持与 `agent` 相同的命名规则。

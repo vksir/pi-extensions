@@ -10,13 +10,13 @@
  *
  *   group_message  stopped · 2 new
  *   #2  chat-b → (no mention)
- *     │ 我会睡到自然醒……
- *     │
- *     │ - 上午：菜市场
- *     │ - 下午：公园长椅看书
+ *   │ 我会睡到自然醒……
+ *   │
+ *   │ - 上午：菜市场
+ *   │ - 下午：公园长椅看书
  *
  *   #3  chat-a → (no mention)
- *     │ 那必须是「睡到自然醒 + 出门瞎逛」的一天……
+ *   │ 那必须是「睡到自然醒 + 出门瞎逛」的一天……
  *   … 3 more lines · ctrl+o
  *
  *   #!  All group members have stopped. No member is mentioned.
@@ -125,8 +125,8 @@ export const groupMessageRenderer: MessageRenderer<GroupChatDetails> = (message,
 			for (const bodyLine of item.body ? item.body.split(/\r?\n/) : []) {
 				lines.push(
 					bodyLine
-						? `${theme.fg("dim", "  │")} ${theme.fg("muted", bodyLine)}`
-						: theme.fg("dim", "  │"),
+						? `${theme.fg("dim", "│")} ${theme.fg("muted", bodyLine)}`
+						: theme.fg("dim", "│"),
 				);
 			}
 			if (index < messages.length - 1) lines.push("");

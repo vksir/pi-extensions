@@ -2,25 +2,27 @@
  * 群管理信息卡片 —— transcript 里的自定义消息（`pi.sendMessage` + `registerMessageRenderer`）。
  *
  * 展示位置：对话流里一张独立的卡片；内容在模型上下文里保留完整 XML，TUI 展示合并后的
- * 最新成员表 + 本次合并窗口内的全部变更动作。头行没有箭头。默认折叠只显示 name（无 name 显示 id），
- * 展开显示 `name (id)`。
- * 效果（折叠）：
+ * 最新成员表 + 本次合并窗口内的全部变更动作。头行没有箭头，直接写群名、owner 与变更数量。
+ * 默认折叠只显示 name（无 name 显示 id），展开显示 `name (id)`。
+ * 效果（折叠，2 changes）：
  *
- *   group_management  方案评审 · 2 changes
- *     owner: alice
- *     + member added: bob — 负责实现
- *     ★ owner set: bob
- *     you: alice — 主持
- *     members:
- *       - alice · owner — 主持
- *       - bob — 负责实现
- *   … 2 more lines · ctrl+o
+ *   group_management  方案评审 · owner alice · 2 changes
+ *   │ + member added  bob — 负责实现
+ *   │ ★ owner set  bob
+ *   │
+ *   │ members  3
+ *   │   ★ alice · owner · you — 主持
+ *   │   · bob — 负责实现
+ *   │   · carol
+ *   … 1 more line · ctrl+o
  *
- * 展开：点击卡片或 ctrl+o 同时显示 `方案评审 (g1a2b3)`、`alice (aaaa)` 等 id，以及完整变更列表、
- * you 与全部成员 role。整块铺 `customMessageBg`。
+ * 展开：点击卡片或 ctrl+o 显示 `方案评审 (g1a2b3)`、`alice (aaaa)` 等 id，以及完整变更列表、
+ * 全部成员 role。quote 栏 `│` 顶格；成员按 owner 优先排序，排头 `★` 标 owner，`· you` 标自己。
+ * 头行标签 `toolTitle` 加粗；群名/名字/role muted，owner/you 徽标 accent，次级信息 dim；
+ * 变更符号按动作上色（+ success、- error、~ warning、★ accent）；整块铺 `customMessageBg`。
  */
 
-import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
+import type { MessageRenderer, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import type { GroupChange, GroupManagementDetails } from "../agent-groups.ts";
 import { clickableCard } from "./click-expand.ts";
@@ -30,6 +32,21 @@ import { agentLabel, groupLabel } from "./names.ts";
 export const GROUP_MANAGEMENT = "pi-herdr-agent:group-management";
 
 const COLLAPSED_LINES = 8;
+
+interface ChangeStyle {
+	mark: string;
+	tone: ThemeColor;
+}
+
+const CHANGE_STYLES: Record<GroupChange["action"], ChangeStyle> = {
+	created: { mark: "+", tone: "accent" },
+	member_added: { mark: "+", tone: "success" },
+	member_removed: { mark: "-", tone: "error" },
+	member_left: { mark: "-", tone: "error" },
+	role_set: { mark: "~", tone: "warning" },
+	role_cleared: { mark: "~", tone: "warning" },
+	owner_set: { mark: "★", tone: "accent" },
+};
 
 function buildCard(theme: Theme, head: string, lines: string[], expanded: boolean, hint: string): Box {
 	const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
@@ -44,40 +61,62 @@ function buildCard(theme: Theme, head: string, lines: string[], expanded: boolea
 	return box;
 }
 
-function pushRoleLines(lines: string[], theme: Theme, prefix: string, role: string | undefined, indent: number): void {
+/** 一条带 quote 栏 `│` 的行；role 多行时首行接 ` — role`，续行缩进对齐。 */
+function pushRoleLines(
+	lines: string[],
+	theme: Theme,
+	head: string,
+	role: string | undefined,
+	continuationIndent: number,
+): void {
+	const rail = theme.fg("dim", "│");
 	if (!role) {
-		lines.push(theme.fg("muted", prefix));
+		lines.push(`${rail} ${head}`);
 		return;
 	}
-	const roleLines = role.split("\n");
-	lines.push(theme.fg("muted", `${prefix} — ${roleLines[0] ?? ""}`));
-	for (const continuation of roleLines.slice(1)) {
-		lines.push(theme.fg("muted", `${" ".repeat(indent)}${continuation}`));
+	const [first, ...rest] = role.split(/\r?\n/);
+	lines.push(`${rail} ${head}${theme.fg("dim", " — ")}${theme.fg("muted", first ?? "")}`);
+	for (const line of rest) {
+		lines.push(`${rail} ${" ".repeat(continuationIndent)}${theme.fg("muted", line)}`);
 	}
 }
 
-function changeLabel(change: GroupChange, nameById: Map<string, string | undefined>, showId: boolean): string {
+function changeHead(
+	change: GroupChange,
+	theme: Theme,
+	nameById: Map<string, string | undefined>,
+	showId: boolean,
+): { head: string; role?: string } {
 	const label = (id: string | undefined, name?: string) =>
-		id ? agentLabel(id, name ?? nameById.get(id), showId) : "?";
+		theme.fg("muted", id ? agentLabel(id, name ?? nameById.get(id), showId) : "?");
+	const style = CHANGE_STYLES[change.action] ?? { mark: "•", tone: "dim" as ThemeColor };
+	const mark = theme.fg(style.tone, style.mark);
 	const by = label(change.by);
 	const target = label(change.id, change.name);
+	const verb = (text: string) => `${mark} ${theme.fg("dim", text)}`;
 	switch (change.action) {
-		case "created":
-			return `+ group created by ${by}${change.owner ? ` · owner ${label(change.owner)}` : ""}`;
+		case "created": {
+			const owner = change.owner
+				? `${theme.fg("dim", " · owner ")}${label(change.owner)}`
+				: "";
+			return {
+				head: `${verb("group created by")} ${by}${owner}`,
+			};
+		}
 		case "member_added":
-			return `+ member added: ${target}`;
+			return { head: `${verb("member added")}  ${target}`, role: change.role };
 		case "member_removed":
-			return `- member removed: ${target}`;
+			return { head: `${verb("member removed")}  ${target}` };
 		case "member_left":
-			return `- member left: ${target}`;
+			return { head: `${verb("member left")}  ${target}` };
 		case "role_set":
-			return `~ role set: ${target}`;
+			return { head: `${verb("role set")}  ${target}`, role: change.role };
 		case "role_cleared":
-			return `~ role cleared: ${target}`;
+			return { head: `${verb("role cleared")}  ${target}` };
 		case "owner_set":
-			return `★ owner set: ${target}`;
+			return { head: `${verb("owner set")}  ${target}` };
 		default:
-			return change.action;
+			return { head: `${mark} ${theme.fg("muted", change.action)}` };
 	}
 }
 
@@ -89,48 +128,51 @@ export const groupManagementRenderer: MessageRenderer<GroupManagementDetails> = 
 	const build = (expanded: boolean) => {
 		const gid = details?.groupId ?? "?";
 		const changes = details?.changes ?? [];
+		const nameById = new Map<string, string | undefined>();
+		for (const member of details?.members ?? []) nameById.set(member.id, member.name);
+		if (details?.you) nameById.set(details.you.id, details.you.name);
 		const suffix = changes.length > 0 ? ` · ${changes.length} change${changes.length === 1 ? "" : "s"}` : "";
+		const ownerPart = details?.owner
+			? `${theme.fg("dim", " · owner ")}${theme.fg("muted", agentLabel(details.owner, nameById.get(details.owner), expanded))}`
+			: "";
 		const head =
 			`${theme.fg("toolTitle", theme.bold("group_management"))}  ` +
-			`${theme.fg("muted", groupLabel(gid, details?.groupName, expanded))}${theme.fg("dim", suffix)}`;
+			`${theme.fg("muted", groupLabel(gid, details?.groupName, expanded))}${ownerPart}${theme.fg("dim", suffix)}`;
 		const lines: string[] = [];
 		if (details && details.you && details.owner) {
-			const nameById = new Map(details.members.map((member) => [member.id, member.name]));
-			nameById.set(details.you.id, details.you.name);
-			const ownerLabel = agentLabel(details.owner, nameById.get(details.owner), expanded);
-			lines.push(theme.fg("muted", `  owner: ${ownerLabel}`));
-			if (changes.length > 0) {
-				for (const change of changes) {
-					const label = changeLabel(change, nameById, expanded);
-					if (change.action === "role_set" && change.role) {
-						pushRoleLines(lines, theme, `  ${label}`, change.role, 6);
-					} else if (change.action === "member_added" && change.role) {
-						pushRoleLines(lines, theme, `  ${label}`, change.role, 6);
-					} else {
-						lines.push(theme.fg("muted", `  ${label}`));
-					}
-				}
+			for (const change of changes) {
+				const built = changeHead(change, theme, nameById, expanded);
+				pushRoleLines(lines, theme, built.head, built.role, 5);
 			}
-			if (details.you) {
-				const ownerMark = details.you.id === details.owner ? " · owner" : "";
-				pushRoleLines(
-					lines,
-					theme,
-					`  you: ${agentLabel(details.you.id, details.you.name, expanded)}${ownerMark}`,
-					details.you.role,
-					6,
-				);
-			}
-			lines.push(theme.fg("muted", "  members:"));
-			for (const member of details.members) {
-				const ownerMark = member.id === details.owner ? " · owner" : "";
-				pushRoleLines(
-					lines,
-					theme,
-					`    - ${agentLabel(member.id, member.name, expanded)}${ownerMark}`,
-					member.role,
-					8,
-				);
+			if (changes.length > 0) lines.push(theme.fg("dim", "│"));
+
+			const youMember = details.you;
+			const members = details.members.some((member) => member.id === youMember.id)
+				? details.members
+				: [
+					{
+						id: youMember.id,
+						...(youMember.name ? { name: youMember.name } : {}),
+						...(youMember.role ? { role: youMember.role } : {}),
+					},
+					...details.members,
+				];
+			const ownerMember = members.find((member) => member.id === details.owner);
+			const ordered = ownerMember
+				? [ownerMember, ...members.filter((member) => member.id !== ownerMember.id)]
+				: members;
+			lines.push(
+				`${theme.fg("dim", "│")} ${theme.fg("dim", "members")}  ${theme.fg("muted", String(ordered.length))}`,
+			);
+			for (const member of ordered) {
+				const isOwner = member.id === details.owner;
+				const isYou = member.id === youMember.id;
+				const mark = theme.fg(isOwner ? "accent" : "dim", isOwner ? "★" : "·");
+				const badges =
+					`${isOwner ? theme.fg("accent", " · owner") : ""}` +
+					`${isYou ? theme.fg("accent", " · you") : ""}`;
+				const memberHead = `  ${mark} ${theme.fg("muted", agentLabel(member.id, member.name, expanded))}${badges}`;
+				pushRoleLines(lines, theme, memberHead, member.role, 5);
 			}
 		} else {
 			const content = typeof message.content === "string" ? message.content : "";
