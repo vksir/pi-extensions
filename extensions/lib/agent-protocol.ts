@@ -164,5 +164,5 @@ export const AGENT_NAME_PATTERN = /^[a-z0-9._-]{1,32}$/;
 /** 合法返回 undefined，否则返回给模型看的英文说明。 */
 export function validateAgentName(name: string): string | undefined {
 	if (AGENT_NAME_PATTERN.test(name)) return undefined;
-	return "name must be 1-32 characters of a-z, 0-9, '.', '_' or '-' (herdr-core terminal name rule)";
+	return "use 1-32 chars of a-z, 0-9, '.', '_' or '-'.";
 }

@@ -104,12 +104,12 @@ export const piHerdrAgentPrompt = {
 			parameters: {
 				action: "One of: create, add, remove, role, owner, send, list, show, delete.",
 				group: "Group id. Required for add, remove, role, owner, send, show, and delete.",
-				name: "Group name for create. For add without id, the new agent's name must be 1-32 chars of a-z, 0-9, '.', '_' or '-', unique among running agents. Defaults to the agent id. Display only.",
+				name: "Group name for create (display only). For add without id, the new agent's name must be 1-32 chars of a-z, 0-9, '.', '_' or '-', unique among running agents. Defaults to the agent id.",
 				id: "Agent id for add, remove, role, and owner.",
 				role: "A member's role on add and role. Free text. Omit on role to clear it.",
 				join: "Whether the creator joins on create. Defaults to true.",
 				owner: "Agent id to make owner on create. Must be a member.",
-				members: "Agent ids to add on create.",
+				members: "Agent ids to add on create. Each must be running.",
 				message: "Message for send.",
 				mentions: "Member ids to mention on send.",
 				model: "Model as provider/id or a fuzzy name for an agent started by add. Defaults to your current model.",
@@ -174,7 +174,7 @@ export const piHerdrAgentPrompt = {
 				"To start a group chat: call group_ops create, then group_ops add for each member. " +
 				"Pass id to add an existing agent, or omit id to start a new idle agent. " +
 				"When speaking to other members, always pass their ids in mentions: only mentioned members are woken and receive the unread group history. " +
-				"The owner also receives unread member messages with the quiet notice after everyone stops.",
+				"The owner also receives unread member messages with a notice after everyone stops.",
 		},
 	},
 
@@ -232,7 +232,7 @@ export const piHerdrAgentPrompt = {
 
 		/** 每次调用。`group_ops list` 的行；表格型文本，允许 `·` 与 `—`。 */
 		groupListRow: (id: string, owner: string, members: number, head: number) =>
-			`${id} — owner ${owner} · ${members} members · ${head} messages`,
+			`${id} — owner ${owner} · ${members} ${members === 1 ? "member" : "members"} · ${head} ${head === 1 ? "message" : "messages"}`,
 
 		/** 每次调用。`group_ops show` 的头行。 */
 		groupShowHead: (id: string) => `group ${id}`,
@@ -270,6 +270,8 @@ export const piHerdrAgentPrompt = {
 			cannotActOnSelf: (action: string) => `an agent cannot ${action} itself.`,
 			/** 每次调用。 */
 			noId: () => "could not allocate an unused agent id.",
+			/** 每次调用。`group_ops create` 无法分配未使用的群 id。 */
+			noGroupId: () => "could not allocate an unused group id.",
 			/** 每次调用。 */
 			invalidName: (name: string, reason: string) => `invalid name '${name}': ${reason}`,
 			/** 每次调用。 */
@@ -323,7 +325,7 @@ export const piHerdrAgentPrompt = {
 			/** 每次调用。`group_ops create` 指定的 owner 不在初始成员表中。 */
 			ownerNotMember: (id: string) => `owner '${id}' must be a member of the group.`,
 			/** 每次调用。`group_ops add` 同时传了已有 agent id 与创建新 agent 的参数。 */
-			spawnWithId: () => "id cannot be combined with spawn options.",
+			spawnWithId: () => "id cannot be combined with name, model, thinking, cwd, or destroy_time.",
 		},
 	},
 

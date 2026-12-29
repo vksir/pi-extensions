@@ -2744,7 +2744,7 @@ export default function piHerdrAgent(pi: ExtensionAPI, options: HerdrAgentOption
 								}
 								taken.add(candidate);
 							}
-							if (!groupId) return fail(piHerdrAgentPrompt.results.errors.noId(), "create");
+							if (!groupId) return fail(piHerdrAgentPrompt.results.errors.noGroupId(), "create");
 							const groupName = typed.name?.trim() || undefined;
 							const createdAt = now();
 							const rosterVersion = 1 + memberInputs.length;

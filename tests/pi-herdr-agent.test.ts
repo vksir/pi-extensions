@@ -41,6 +41,7 @@ import {
 	type AgentRow,
 } from "../extensions/pi-herdr-agent.ts";
 import { type TreeLine } from "../extensions/lib/tui/agent-tree.ts";
+import { piHerdrAgentPrompt } from "../extensions/prompt/pi-herdr-agent.ts";
 import { GROUP_MANAGEMENT, groupManagementRenderer } from "../extensions/lib/tui/group-management.ts";
 import { groupMessageRenderer } from "../extensions/lib/tui/group-message.ts";
 import { createAgentLaunchRenderers } from "../extensions/lib/tui/agent-launch.ts";
@@ -2228,7 +2229,7 @@ test("agent names follow the herdr-core terminal rule", () => {
 	assert.equal(validateAgentName("reviewer"), undefined);
 	assert.equal(validateAgentName("fix-login.2"), undefined);
 	for (const bad of ["", "Reviewer", "fix login", "代码审查", "a".repeat(33)]) {
-		assert.match(String(validateAgentName(bad)), /name must be/);
+		assert.equal(validateAgentName(bad), "use 1-32 chars of a-z, 0-9, '.', '_' or '-'.");
 	}
 });
 
@@ -3346,6 +3347,22 @@ test("group_ops schema exposes create roster, send mentions, and add spawn param
 	assert.equal(group.promptGuidelines?.length, 1);
 });
 
+test("group_ops prompt copy clarifies field rules, errors, and list pluralization", () => {
+	const { declarations, system, results } = piHerdrAgentPrompt;
+	assert.match(declarations.groupOps.parameters.name, /^Group name for create \(display only\)\./);
+	assert.ok(!/Display only\.$/.test(declarations.groupOps.parameters.name));
+	assert.match(declarations.groupOps.parameters.members, /Each must be running\./);
+	assert.match(system.guidelines.groupOps, /with a notice after everyone stops/);
+	assert.equal(results.errors.noGroupId(), "could not allocate an unused group id.");
+	assert.equal(results.errors.noId(), "could not allocate an unused agent id.");
+	assert.equal(
+		results.errors.spawnWithId(),
+		"id cannot be combined with name, model, thinking, cwd, or destroy_time.",
+	);
+	assert.equal(results.groupListRow("g12345", "none", 1, 1), "g12345 — owner none · 1 member · 1 message");
+	assert.equal(results.groupListRow("g12345", "aaaa", 2, 0), "g12345 — owner aaaa · 2 members · 0 messages");
+});
+
 test("group_ops create joins creator as owner by default and supports join, owner, and members", async () => {
 	cleanupGroupDirs();
 	const agentDir = tempDir("pi-herdr-agent-groups-");
@@ -3538,7 +3555,10 @@ test("group_ops add without id starts an idle member with spawn options and fall
 		undefined,
 		context(),
 	);
-	assert.equal(toolResultText(withIdAndSpawn), "Error: id cannot be combined with spawn options.");
+	assert.equal(
+		toolResultText(withIdAndSpawn),
+		"Error: id cannot be combined with name, model, thinking, cwd, or destroy_time.",
+	);
 	const unknownGroup = await groupTool(root.pi).execute(
 		"call",
 		{ action: "add", group: "gfffff", name: "bad" },
@@ -3599,7 +3619,7 @@ test("group_ops add uses the same agent naming rule as the agent tool", async ()
 	);
 	assert.equal(
 		toolResultText(rejected),
-		"Error: invalid name '老张': name must be 1-32 characters of a-z, 0-9, '.', '_' or '-' (herdr-core terminal name rule)",
+		"Error: invalid name '老张': use 1-32 chars of a-z, 0-9, '.', '_' or '-'.",
 	);
 	assert.equal(hc.callsOf("run").length, runCount);
 
