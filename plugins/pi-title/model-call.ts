@@ -6,7 +6,7 @@
 
 import { type Context as ChordContext, uuidv7 } from "@earendil-works/pi-roam/v1";
 import type { Api, Model, Models } from "@earendil-works/pi-roam/v1/worker";
-import { AUTO_NAME_MAX_TOKENS, sanitizeTitle } from "./naming.ts";
+import { AUTO_NAME_MAX_TOKENS, fitTitle, sanitizeTitle } from "./naming.ts";
 
 /** One title request: what it needs, already resolved by the worker. */
 export interface TitleCall {
@@ -54,7 +54,9 @@ export async function completeTitle(call: TitleCall): Promise<string | undefined
 			.filter((block) => block.type === "text")
 			.map((block) => block.text)
 			.join("\n");
-		return sanitizeTitle(text);
+		const title = sanitizeTitle(text);
+		// Keep it within the rail's width: 32 display columns (16 CJK / 32 ASCII), broken at punctuation when possible.
+		return title === undefined ? undefined : fitTitle(title);
 	} catch {
 		return undefined;
 	}
