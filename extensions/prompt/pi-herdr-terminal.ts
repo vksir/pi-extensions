@@ -168,7 +168,7 @@ export const piHerdrTerminalPrompt = {
 				return view.statusKind ? `blocked (${view.statusKind})` : "blocked";
 			}
 			if (view.foreground) return `running ${view.foreground}`;
-			if (view.foregroundUnknown) return "running (cannot tell what is in front)";
+			if (view.foregroundUnknown) return "running (this machine can't tell whether a program is in front)";
 			return "at the prompt";
 		},
 

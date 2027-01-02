@@ -21,6 +21,7 @@ import type { TerminalBroker, TerminalTrack } from "./terminal/broker.ts";
 import { MAX_TIMEOUT_S, type TerminalWait, type Waited, waitFor } from "./terminal/output-wait.ts";
 import { plainText } from "./terminal/plain-text.ts";
 import { diffByJoinedPrefix, diffNewLines } from "./terminal/snapshot-diff.ts";
+import { resolveWindowsShellFront } from "./terminal/windows-foreground.ts";
 
 /** 会话归属 label。 */
 export const TERMINAL_OWNER_LABEL = "pi.term.owner";
@@ -172,13 +173,13 @@ export class TerminalService {
 		} catch (error) {
 			throw this.mapHcError(error);
 		}
-		return terminals
-			.filter((t) => t.labels[TERMINAL_OWNER_LABEL] === owner)
-			.map((t) => ({
-				...windowInfo(t),
-				opener: t.labels[TERMINAL_OPENER_LABEL] === "person" ? ("person" as const) : ("agent" as const),
-				cwd: t.cwd,
-			}));
+		const mine = terminals.filter((t) => t.labels[TERMINAL_OWNER_LABEL] === owner);
+		const windows = await Promise.all(mine.map((t) => this.windowInfoFor(t)));
+		return mine.map((t, i) => ({
+			...windows[i]!,
+			opener: t.labels[TERMINAL_OPENER_LABEL] === "person" ? ("person" as const) : ("agent" as const),
+			cwd: t.cwd,
+		}));
 	}
 
 	// ─── 工具动作 ───
@@ -289,7 +290,7 @@ export class TerminalService {
 		}
 		const fresh = await this.refresh(target.address, target);
 		return {
-			...windowInfo(fresh),
+			...(await this.windowInfoFor(fresh)),
 			output: read.text,
 			complete: read.complete,
 			how: read.how,
@@ -436,7 +437,7 @@ export class TerminalService {
 		const cut = Math.max(0, output.length - TOOL_OUTPUT_CHARS);
 		output = output.slice(cut);
 		const result: TerminalReadResult = {
-			...windowInfo(fresh),
+			...(await this.windowInfoFor(fresh)),
 			output,
 			screen,
 			skipped: skipped + cut,
@@ -531,6 +532,20 @@ export class TerminalService {
 		}
 	}
 
+	/** 工具结果用的窗口字段：Windows 上 hc 只能报回 shell 时，用进程表补查真正的前台子进程。 */
+	private async windowInfoFor(terminal: HcTerminal): Promise<TerminalWindowInfo> {
+		if (process.platform !== "win32" || terminal.state !== "live") return windowInfo(terminal);
+		if (!isShellTerminal(terminal)) return windowInfo(terminal);
+		const foreground = terminal.foreground;
+		const sameProcess = !foreground || terminal.pid == null || foreground.pid === terminal.pid;
+		if (!sameProcess) return windowInfo(terminal);
+		const pid = terminal.pid ?? foreground?.pid;
+		if (pid == null) return windowInfo(terminal, { kind: "unknown" });
+		const front = await resolveWindowsShellFront(pid);
+		if (!front.ok) return windowInfo(terminal, { kind: "unknown" });
+		return windowInfo(terminal, front.child ? { kind: "running", name: front.child.name } : { kind: "prompt" });
+	}
+
 	private mapHcError(error: unknown, target?: string): unknown {
 		if (error instanceof TerminalError) return error;
 		if (error instanceof HcError) {
@@ -562,8 +577,14 @@ function isShellTerminal(terminal: HcTerminal): boolean {
 	return ["sh", "bash", "zsh", "fish", "dash", "ksh", "pwsh", "powershell", "cmd", "nu"].includes(name);
 }
 
-/** hc 终端记录 → 工具结果用的窗口字段。 */
-export function windowInfo(terminal: HcTerminal): TerminalWindowInfo {
+/** Windows 上 hc 只报回 shell 时的前台解析结果（由进程表补查得到）。 */
+export type ShellFrontResolution =
+	| { kind: "running"; name: string }
+	| { kind: "prompt" }
+	| { kind: "unknown" };
+
+/** hc 终端记录 → 工具结果用的窗口字段。`resolution` 仅 Windows shell 同 pid 时使用。 */
+export function windowInfo(terminal: HcTerminal, resolution?: ShellFrontResolution): TerminalWindowInfo {
 	const running = terminal.state === "live";
 	const info: TerminalWindowInfo = {
 		terminal: terminal.address,
@@ -585,8 +606,19 @@ export function windowInfo(terminal: HcTerminal): TerminalWindowInfo {
 				info.foreground = foreground.name;
 			} else if (process.platform !== "win32") {
 				// Unix：shell 自己是前台进程时就是在提示符
+			} else if (resolution?.kind === "running") {
+				info.foreground = resolution.name;
+			} else if (resolution?.kind === "prompt") {
+				// 进程表确认没有子程序：在提示符
 			} else {
-				// Windows：hc 有时只能报回 shell 本身，无法判断前面是否还有子程序（Pi Roam 同样标 unknown）
+				// Windows 上 hc 只能报回 shell 本身，且进程表补查也没成功
+				info.foregroundUnknown = true;
+			}
+		} else if (shell && process.platform === "win32") {
+			if (resolution?.kind === "running") info.foreground = resolution.name;
+			else if (resolution?.kind === "prompt") {
+				// 在提示符
+			} else {
 				info.foregroundUnknown = true;
 			}
 		} else {

@@ -376,8 +376,8 @@ test("prompt copy is structured and follows the shared prompt file conventions",
 		{ terminal: "t7", running: true, foregroundUnknown: true },
 		{ action: "send", output: "", screen: false, skipped: 5, waited: "timeout", gap: true },
 	);
-	assert.match(withNotes, /^<terminal_result action="send" terminal="t7" state="running \(cannot tell what is in front\)">/);
-	assert.match(withNotes, /<note>\n {4}\(output may be missing from a reconnect\)\n {4}… 5 characters left out before this\n {4}\(the wait timed out, still running \(cannot tell what is in front\)\)\n {2}<\/note>/);
+	assert.match(withNotes, /^<terminal_result action="send" terminal="t7" state="running \(this machine can't tell whether a program is in front\)">/);
+	assert.match(withNotes, /<note>\n {4}\(output may be missing from a reconnect\)\n {4}… 5 characters left out before this\n {4}\(the wait timed out, still running \(this machine can't tell whether a program is in front\)\)\n {2}<\/note>/);
 });
 
 test("rootIdOf and resolveOwnerId follow pi-herdr-agent conventions", () => {
@@ -834,8 +834,14 @@ test("list returns session rows with opener, cwd and derived foreground/exit sta
 			}),
 		);
 		assert.equal(shell.foreground, undefined);
-		if (process.platform === "win32") assert.equal(shell.foregroundUnknown, true);
-		else assert.equal(shell.foregroundUnknown, undefined);
+		if (process.platform === "win32") {
+			// 没有进程表补查结果时才是未知；有 resolution 时能给出真实状态
+			assert.equal(shell.foregroundUnknown, true);
+			assert.equal(windowInfo(terminal("t5", { argv: ["pwsh.exe"], foreground: { argv: ["pwsh.exe"], cwd: "D:\\repo", name: "pwsh.exe", pid: 1000 } }), { kind: "prompt" }).foregroundUnknown, undefined);
+			assert.equal(windowInfo(terminal("t5", { argv: ["pwsh.exe"], foreground: { argv: ["pwsh.exe"], cwd: "D:\\repo", name: "pwsh.exe", pid: 1000 } }), { kind: "running", name: "python.exe" }).foreground, "python.exe");
+		} else {
+			assert.equal(shell.foregroundUnknown, undefined);
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

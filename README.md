@@ -383,6 +383,7 @@ node --test 'tests/pi-herdr-agent.test.ts'
 - 会话范围靠 `pi.term.owner` / `pi.term.opener` label：owner 是根会话 id 的 6 位短码（`pi-herdr-agent` 子 agent 继承 `PI_AGENT_ROOT`）；所有目标操作先校验 label 且拒绝操作 pi 自己。
 - 新终端不写 `herdr.space` / `herdr.tab` label，只以 `parent = 本终端` 挂在 pi 下：herdr-app 把它显示为子代理/helper 的下一层级，而不是在 pi 所在 tab 里分屏。
 - observer attach **不传 `resize_notifications`**：herdr-core 只有在 `resize_notifications` / `size_control` 的 viewer 上才发 resize repaint，因此用户调 herdr-app 窗格尺寸不会把整屏重绘塞进增量流；每帧 DATA 回 CREDIT，避免 core 4 MiB 溢出 repaint。
+- Windows 上 hc 的 `foreground` 经常只报回 shell 自身（PowerShell 的子进程可能 breakaway 出终端的 Job Object）；扩展在 hc 报回同 pid 的 shell 时用 PowerShell 查 `Win32_Process` 按父 PID 补查最新活子进程（短 TTL 缓存 + 单飞），据此显示 `running <name>` 或 `at the prompt`，不再默认显示 unknown；只有查询失败才退回 Pi Roam 的 `foregroundUnknown` 文案。
 - 首次 attach 的首帧 paint 作为该 owner 的未读基线进入环，只会在第一次读出现一次。`/reload` 复用挂在 `globalThis` 上的 broker（流/环/游标都在）；attach 流断开重连、或进程重启遇到已读过的 adopted 终端（`~/.pi/agent/pi-herdr-terminal/read/<owner>/<terminal>.json` 标记）时走 discard-until-quiet：整屏 paint 全部丢弃，只接之后的新字节，结果标 `gap`（宁可丢少量重连输出，绝不重复已读内容）。
 - 退出（`quit`）时杀掉扩展创建的子终端（parent 是本终端）并删除记录；`/terminal adopt` 进来的外部终端只摘 `pi.term.*` label，不杀。`/new` `/resume` `/fork` 不杀旧终端，按 owner 隔离。
 - 读结果文本来自 hc 终端屏幕快照的差集，不展开原始重绘字节；未变化/未改写的行不会重复返回。
