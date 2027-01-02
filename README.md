@@ -368,10 +368,11 @@ node --test 'tests/pi-herdr-agent.test.ts'
 
 `terminal` 工具的 action：
 
-- `open { name?, cwd?, command?, wait?, match?, ignoreCase?, timeout? }`：新开一个 hc shell（默认 cwd 为当前工作目录），继承 pi 自己（或祖先）终端的 `herdr.space` / `herdr.tab` label 让它出现在 herdr-app 的 tab 里；有 `command` 时在 attach 流建立后打入。agent 同时运行中的终端上限默认 8。
+- `open { name?, cwd?, command?, wait?, match?, ignoreCase?, timeout? }`：新开一个 hc shell（默认 cwd 为当前工作目录），作为 pi 终端的子终端（`parent = HC_TERMINAL_ID`，不写 `herdr.space` / `herdr.tab` label）。herdr-app 会把它像子代理（helpers）一样列在父级的下一层级，不占 tab 分屏；需要 pane 时用 `/terminal show <t>` 或 herdr-app 的 peek / Keep。有 `command` 时在 attach 流建立后打入。agent 同时运行中的终端上限默认 8。
 - `send { terminal, text, wait?, ... }`：hc `terminal.send`（粘贴文本 + Enter；会等人工草稿，`blocked` 拒绝且不暴露 `force`）。
 - `keys { terminal, keys, wait?, ... }`：hc `terminal.keys`（`enter` / `esc` / `tab` / `up` / `down` / `left` / `right` / `ctrl+c` / `alt+x` / `f5` / `a`…）。
-- `read { terminal, wait?, ... }`：**只读上次未读内容**。每个被跟踪终端有一条 framed `terminal.attach({observe:true})` 原始输出流，输出先进进程级 broker 的 `OutputRing`（1 MiB，绝对偏移）；每 owner 一个读游标，`read` 取 `ring.since(cursor)` 经 `plainText`（去 ANSI、CR 覆盖、退格、清行）后返回最后 16K 字符并推进游标。全屏程序（扫描 DECSET/DECRST 47/1047/1049）返回当前屏幕并标 `screen: true`，同样推进游标；无新字节时不返回屏幕，避免重复。
+- `read { terminal, wait?, ... }`：**只读上次未读内容**。每个被跟踪终端有一条 framed `terminal.attach({observe:true})` 原始输出流，输出先进进程级 broker 的 `OutputRing`（1 MiB，绝对偏移）；每 owner 一个读游标，`read` 只处理 `ring.since(cursor)` 对应的新输出并推进游标。全屏程序（扫描 DECSET/DECRST 47/1047/1049）返回当前屏幕并标 `screen: true`，同样推进游标；无新字节时不返回屏幕，避免重复。
+- `read` 的文本不是把原始字节展开（PowerShell 等行编辑器用光标定位重绘会产生大量重复），而是取 hc 终端仿真器的屏幕快照做增量差集：首次读返回干净快照全文；之后按行 LCS 只返回新增/改写的行（行尾追加只给追加部分）；尺寸变化（窗格 resize 重排）时按无换行字符前缀切出新增文本。
 - `capture { terminal, scrollback? }`：hc `terminal.read` 的屏幕 + 历史纯文本，**不动读游标**。
 - `list` / `close { terminal }`：列出本会话终端（含 person / 已结束）；关闭会 kill + rm 并释放流/环/游标。
 - 等待字段（open / send / keys / read 共用，Pi Roam 同款）：`wait: quiet | exit | none`、`match`（JS 多行正则，可 `(?i)`）、`ignoreCase`、`timeout`（≤120s，超时不是错误，`waited` 报结束原因）。
@@ -379,10 +380,11 @@ node --test 'tests/pi-herdr-agent.test.ts'
 共享与生命周期（非显然约束）：
 
 - 会话范围靠 `pi.term.owner` / `pi.term.opener` label：owner 是根会话 id 的 6 位短码（`pi-herdr-agent` 子 agent 继承 `PI_AGENT_ROOT`）；所有目标操作先校验 label 且拒绝操作 pi 自己。
+- 新终端不写 `herdr.space` / `herdr.tab` label，只以 `parent = 本终端` 挂在 pi 下：herdr-app 把它显示为子代理/helper 的下一层级，而不是在 pi 所在 tab 里分屏。
 - observer attach **不传 `resize_notifications`**：herdr-core 只有在 `resize_notifications` / `size_control` 的 viewer 上才发 resize repaint，因此用户调 herdr-app 窗格尺寸不会把整屏重绘塞进增量流；每帧 DATA 回 CREDIT，避免 core 4 MiB 溢出 repaint。
 - 首次 attach 的首帧 paint 作为该 owner 的未读基线进入环，只会在第一次读出现一次。`/reload` 复用挂在 `globalThis` 上的 broker（流/环/游标都在）；attach 流断开重连、或进程重启遇到已读过的 adopted 终端（`~/.pi/agent/pi-herdr-terminal/read/<owner>/<terminal>.json` 标记）时走 discard-until-quiet：整屏 paint 全部丢弃，只接之后的新字节，结果标 `gap`（宁可丢少量重连输出，绝不重复已读内容）。
 - 退出（`quit`）时杀掉扩展创建的子终端（parent 是本终端）并删除记录；`/terminal adopt` 进来的外部终端只摘 `pi.term.*` label，不杀。`/new` `/resume` `/fork` 不杀旧终端，按 owner 隔离。
-- 已知限制：PowerShell 等行编辑器用光标定位重绘命令行时，`plainText`（与 Pi Roam 相同）会把重绘片段也返回；单次读的文本可能夹带重复片段，但跨读不会重复已返回内容。
+- 读结果文本来自 hc 终端屏幕快照的差集，不展开原始重绘字节；未变化/未改写的行不会重复返回。
 
 人工入口：`/terminal`（列出当前会话终端）、`/terminal new`（当前目录开一个人工终端，opener=person）、`/terminal adopt <t>`（把已有 hc 终端纳入会话）、`/terminal show <t>`（先 `herdr-app do pane.focus`，不在窗口则 `terminal.keep --place down`；herdr-app 不可用时提示 `hc attach <t>`）。
 
@@ -392,15 +394,13 @@ node --test 'tests/pi-herdr-agent.test.ts'
 {
 	"extensionSetting": {
 		"pi-herdr-terminal": {
-			"maxTerminals": 8,
-			"showInHerdr": true
+			"maxTerminals": 8
 		}
 	}
 }
 ```
 
 - `maxTerminals`：每个会话同时活着的 agent 终端上限（1–32，默认 8）。
-- `showInHerdr`：默认 `true`；新终端继承 pi 的 `herdr.space`/`herdr.tab` label 以出现在 herdr-app 的 tab 里；设为 `false` 时 headless。
 
 回归测试：
 

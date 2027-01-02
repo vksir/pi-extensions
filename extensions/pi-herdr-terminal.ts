@@ -7,10 +7,13 @@
  * 等待（quiet / exit / 正则 match / timeout）建在输出环 + 流事件上；capture 是显式屏幕快照、不动游标。
  *
  * 共享：
- * - 新建终端写 `pi.term.owner` / `pi.term.opener` label，并继承 pi 自己（或祖先）的
- *   `herdr.space` / `herdr.tab` label，herdr-app 会把它显示在 pi 所在 tab 里，用户可直接看和输入；
+ * - 新建终端写 `pi.term.owner` / `pi.term.opener` label，`parent` 指向 pi 终端；不写
+ *   `herdr.space` / `herdr.tab` label，herdr-app 把它像子代理（helpers）一样列在父级下一层级，
+ *   不占 tab 分屏；需要 pane 时用 `/terminal show <t>`（terminal.keep）。
  * - hc 的 `terminal.send` 等人工草稿与输入安静、blocked 拒绝（不暴露 force）；observer attach 不开
  *   `resize_notifications`，用户调窗格尺寸不会污染增量流。
+ * - 读文本取 hc 终端屏幕快照的增量差集（首次返回干净快照，之后按行 LCS / resize 字符前缀只给新增），
+ *   不展开原始字节里的光标重绘片段。
  *
  * 生命周期：
  * - `/reload`：broker 挂在 globalThis 上，流/环/游标跨重载保留；
@@ -18,7 +21,7 @@
  * - `quit`：杀掉扩展创建的子终端（parent 是本终端），adopted 外部终端只摘 session label；关闭 broker。
  *
  * 人工入口：`/terminal [list] | new | adopt <t> | show <t>`。
- * 配置：settings.json 的 `extensionSetting.pi-herdr-terminal`（`enabled` / `maxTerminals` / `showInHerdr`）。
+ * 配置：settings.json 的 `extensionSetting.pi-herdr-terminal`（`enabled` / `maxTerminals`）。
  */
 
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -62,7 +65,6 @@ type TerminalAction = (typeof ACTIONS)[number];
 
 interface TerminalSettings {
 	maxTerminals: number;
-	showInHerdr: boolean;
 }
 
 interface TerminalToolArgs {
@@ -81,12 +83,12 @@ interface TerminalToolArgs {
 }
 
 function readTerminalSettings(pi: ExtensionAPI): TerminalSettings {
-	const raw = readExtensionSettings<{ maxTerminals?: unknown; showInHerdr?: unknown }>(pi, SETTINGS_KEY);
-	const n = typeof raw.maxTerminals === "number" && Number.isFinite(raw.maxTerminals) ? Math.floor(raw.maxTerminals) : DEFAULT_MAX_AGENT_TERMINALS;
-	return {
-		maxTerminals: Math.min(32, Math.max(1, n)),
-		showInHerdr: raw.showInHerdr !== false,
-	};
+	const raw = readExtensionSettings<{ maxTerminals?: unknown }>(pi, SETTINGS_KEY);
+	const n =
+		typeof raw.maxTerminals === "number" && Number.isFinite(raw.maxTerminals)
+			? Math.floor(raw.maxTerminals)
+			: DEFAULT_MAX_AGENT_TERMINALS;
+	return { maxTerminals: Math.min(32, Math.max(1, n)) };
 }
 
 /** 工具结果：把头行/状态文本拼成给模型看的文本，同时把结构化信息放进 details 供 TUI 用。 */
@@ -131,7 +133,6 @@ export default function (pi: ExtensionAPI) {
 		broker,
 		selfAddress,
 		maxTerminals: settings.maxTerminals,
-		showInHerdr: settings.showInHerdr,
 	});
 
 	let currentOwner: string | undefined;
@@ -332,7 +333,7 @@ export default function (pi: ExtensionAPI) {
 		tone: row.running ? "text" : "dim",
 	});
 
-	const showInHerdr = async (address: string): Promise<EntryLine[]> => {
+	const showTerminal = async (address: string): Promise<EntryLine[]> => {
 		const focus = await pi.exec("herdr-app", ["do", "pane.focus", "--terminal", address]).catch(() => undefined);
 		if (focus?.code === 0) return [{ text: `Focused ${address} in Herdr.`, tone: "success" }];
 		const keep = await pi
@@ -401,7 +402,7 @@ export default function (pi: ExtensionAPI) {
 						info([{ text: `Adopted ${adopted.address} into this session.`, tone: "success" }]);
 					} else {
 						const terminal = await service.resolveTerminal(owner, target);
-						info(await showInHerdr(terminal.address));
+						info(await showTerminal(terminal.address));
 					}
 				} catch (error) {
 					info([{ text: `✗ ${errorMessage(error)}`, tone: "error" }]);

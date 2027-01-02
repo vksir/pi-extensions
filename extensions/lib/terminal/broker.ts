@@ -224,6 +224,13 @@ export interface TerminalBrokerOptions {
 	discardQuietMs?: number;
 }
 
+/** 某个 owner 对某个终端的读取快照（用于从 hc 屏幕快照里提取增量纯文本）。 */
+export interface TerminalReadState {
+	lines: string[];
+	cols?: number;
+	rows?: number;
+}
+
 /** 终端输出代理；负责 attach 生命周期、环、游标、读标记与等待。 */
 export class TerminalBroker {
 	readonly hc: HcClient;
@@ -232,6 +239,7 @@ export class TerminalBroker {
 	private readonly tracks = new Map<string, TerminalTrack>();
 	private readonly attaching = new Map<string, Promise<TerminalTrack>>();
 	private readonly cursors = new Map<string, number>();
+	private readonly readStates = new Map<string, TerminalReadState>();
 	private readonly ringBytes?: number;
 	private readonly initialSettleMs?: number;
 	private readonly initialMaxMs?: number;
@@ -257,6 +265,14 @@ export class TerminalBroker {
 
 	setCursor(owner: string, address: string, offset: number): void {
 		this.cursors.set(`${owner}\u0000${address}`, offset);
+	}
+
+	readState(owner: string, address: string): TerminalReadState | undefined {
+		return this.readStates.get(`${owner}\u0000${address}`);
+	}
+
+	setReadState(owner: string, address: string, state: TerminalReadState): void {
+		this.readStates.set(`${owner}\u0000${address}`, state);
 	}
 
 	/** 确保终端已被跟踪（attach 流已建立）；`discardPaint` 为真时首帧 paint 丢弃（重连/已读终端）。 */
@@ -310,6 +326,9 @@ export class TerminalBroker {
 		for (const key of [...this.cursors.keys()]) {
 			if (key.endsWith(`\u0000${address}`)) this.cursors.delete(key);
 		}
+		for (const key of [...this.readStates.keys()]) {
+			if (key.endsWith(`\u0000${address}`)) this.readStates.delete(key);
+		}
 	}
 
 	/** 关闭全部流与 hc 连接（进程退出时用；`/reload` 不要调）。 */
@@ -318,6 +337,7 @@ export class TerminalBroker {
 		this.tracks.clear();
 		this.attaching.clear();
 		this.cursors.clear();
+		this.readStates.clear();
 		this.hc.close?.();
 	}
 

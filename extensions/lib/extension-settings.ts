@@ -118,12 +118,6 @@ export const EXTENSION_SETTING_SPECS: readonly ExtensionSettingSpec[] = [
 				min: 1,
 				max: 32,
 			},
-			{
-				key: "showInHerdr",
-				kind: "boolean",
-				label: "Show terminals in Herdr",
-				defaultValue: true,
-			},
 		],
 	},
 	{

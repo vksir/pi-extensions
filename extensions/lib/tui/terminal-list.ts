@@ -6,10 +6,10 @@
  * 效果：
  *
  *   terminal
+ *   2 terminal(s) in this session
+ *
  *   t7 (dev) · running node · /repo · opened by agent
  *   t9 · at the prompt · /repo · opened by person
- *   ─────────────────────────────
- *   t7 — dev · /repo · opened by agent · running node
  *
  * 每行一个 tone，由扩展按主题 token 语义填（text/muted/success/error/dim）；渲染只走统一
  * `renderLineBox`，宽度与截断由 pi 的 Box/Text 负责。

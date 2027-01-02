@@ -20,6 +20,7 @@ import { HcError, type HcClient, type HcRunResult, type HcTerminal } from "./hc.
 import type { TerminalBroker, TerminalTrack } from "./terminal/broker.ts";
 import { MAX_TIMEOUT_S, type TerminalWait, type Waited, waitFor } from "./terminal/output-wait.ts";
 import { plainText } from "./terminal/plain-text.ts";
+import { diffByJoinedPrefix, diffNewLines } from "./terminal/snapshot-diff.ts";
 
 /** 会话归属 label。 */
 export const TERMINAL_OWNER_LABEL = "pi.term.owner";
@@ -31,6 +32,8 @@ export const DEFAULT_MAX_AGENT_TERMINALS = 8;
 export const TOOL_OUTPUT_CHARS = 16 * 1024;
 /** capture 允许的最大 scrollback 行数。 */
 export const MAX_SCROLLBACK_LINES = 2000;
+/** 读取增量时向 hc 请求的快照历史行数上限。 */
+const MAX_SNAPSHOT_HISTORY = 1000;
 /** 终端名规则（hc 同款）。 */
 const TERMINAL_NAME_RE = /^[a-z0-9._-]{1,32}$/;
 
@@ -48,7 +51,6 @@ export interface TerminalServiceOptions {
 	broker: TerminalBroker;
 	selfAddress: string;
 	maxTerminals?: number;
-	showInHerdr?: boolean;
 }
 
 export interface TerminalWindowInfo extends TerminalPromptView {
@@ -152,14 +154,12 @@ export class TerminalService {
 	readonly hc: HcClient;
 	readonly selfAddress: string;
 	readonly maxTerminals: number;
-	readonly showInHerdr: boolean;
 
 	constructor(options: TerminalServiceOptions) {
 		this.broker = options.broker;
 		this.hc = options.broker.hc;
 		this.selfAddress = options.selfAddress;
 		this.maxTerminals = options.maxTerminals ?? DEFAULT_MAX_AGENT_TERMINALS;
-		this.showInHerdr = options.showInHerdr ?? true;
 	}
 
 	// ─── 查询 ───
@@ -197,10 +197,11 @@ export class TerminalService {
 		const agentRunning = live.filter((row) => row.running && row.opener === "agent").length;
 		if (agentRunning >= this.maxTerminals) throw new TerminalError(prompt.errors.tooMany(this.maxTerminals));
 
+		// 不写 herdr.space / herdr.tab label：终端以 parent=本终端的子终端形式存在，
+		// herdr-app 会像子代理（helpers）一样把它列在父级下一层，而不是在 tab 里分屏。
 		const labels: Record<string, string> = {
 			[TERMINAL_OWNER_LABEL]: owner,
 			[TERMINAL_OPENER_LABEL]: "agent",
-			...(await this.inheritedHerdrLabels()),
 		};
 		let launched: HcRunResult;
 		try {
@@ -353,7 +354,6 @@ export class TerminalService {
 		const labels: Record<string, string> = {
 			[TERMINAL_OWNER_LABEL]: owner,
 			[TERMINAL_OPENER_LABEL]: "person",
-			...(await this.inheritedHerdrLabels()),
 		};
 		try {
 			return await this.hc.run({
@@ -412,15 +412,12 @@ export class TerminalService {
 		const { bytes, skipped } = track.ring.since(from);
 		const next = track.ring.end;
 		this.broker.setCursor(owner, terminal.address, next);
-		this.broker.markRead(owner, terminal.address);
-		const plain = plainText(new TextDecoder().decode(bytes));
-		const cut = Math.max(0, plain.length - TOOL_OUTPUT_CHARS);
-		let output = plain.slice(cut);
+		const fresh = await this.refresh(terminal.address, terminal);
+		let output = "";
 		let screen = false;
-		let screenOnly: string | undefined;
-		// 全屏程序读屏幕（Pi Roam 语义），但本次没有任何新字节时返回空结果，避免把同一屏
-		// 在连续 read 里重复塞回上下文。
 		if (bytes.length > 0 && !track.closed && !track.ended && track.alt.active) {
+			// 全屏程序读屏幕（Pi Roam 语义），但本次没有任何新字节时返回空结果，避免把同一屏
+			// 在连续 read 里重复塞回上下文。
 			try {
 				const snap = await this.hc.read({ terminal: terminal.address, lines: 0 });
 				output = snap.text;
@@ -430,8 +427,14 @@ export class TerminalService {
 					throw this.mapHcError(error, terminal.address);
 				}
 			}
+		} else if (bytes.length > 0) {
+			// 正常输出：不做原始字节 plainText（会把 PowerShell 等行编辑器的光标定位重绘展开成大量重复），
+			// 而是拿 hc 终端仿真器给出的干净屏幕快照做增量差集。
+			output = await this.cleanIncrement(owner, terminal.address, bytes, fresh);
 		}
-		const fresh = await this.refresh(terminal.address, terminal);
+		this.broker.markRead(owner, terminal.address);
+		const cut = Math.max(0, output.length - TOOL_OUTPUT_CHARS);
+		output = output.slice(cut);
 		const result: TerminalReadResult = {
 			...windowInfo(fresh),
 			output,
@@ -443,8 +446,47 @@ export class TerminalService {
 			track.gap = false;
 			result.gap = true;
 		}
-		if (screenOnly !== undefined) result.screenOnly = screenOnly;
 		return result;
+	}
+
+	/**
+	 * 从 hc 的屏幕快照提取本次新增的干净文本。
+	 * - 首次读取（该 owner 无快照且未读过）：返回当前屏幕+历史快照全文，作为未读基线；
+	 * - 正常增量：按行差集只返回新增/改写的行；尺寸变化时按无换行字符前缀差集避开重排噪声；
+	 * - 读到过但内存快照丢失（进程重启/淘汰）：不重复当前屏幕，仅返回本轮 raw 增量的 plainText。
+	 */
+	private async cleanIncrement(
+		owner: string,
+		address: string,
+		raw: Uint8Array,
+		terminal: HcTerminal,
+	): Promise<string> {
+		const cols = terminal.cols ?? 120;
+		const rows = terminal.rows ?? 30;
+		const newlines = countNewlines(raw);
+		const estimate = newlines + Math.ceil(raw.length / Math.max(1, cols));
+		const historyLines = Math.min(MAX_SNAPSHOT_HISTORY, Math.max(50, estimate + 80));
+		const hadMarker = this.broker.hasReadMarker(owner, address);
+		let text: string;
+		try {
+			const snap = await this.hc.read({ terminal: address, lines: historyLines });
+			text = snap.text;
+		} catch (error) {
+			if (error instanceof HcError && (error.kind === "not_found" || error.kind === "finished")) {
+				return plainText(new TextDecoder().decode(raw));
+			}
+			throw this.mapHcError(error, address);
+		}
+		const curr = text === "" ? [] : text.split("\n");
+		const prev = this.broker.readState(owner, address);
+		this.broker.setReadState(owner, address, { lines: curr, cols, rows });
+		if (!prev) {
+			if (hadMarker) return plainText(new TextDecoder().decode(raw));
+			return text;
+		}
+		const dimsChanged =
+			prev.cols !== undefined && prev.rows !== undefined && (prev.cols !== cols || prev.rows !== rows);
+		return dimsChanged ? diffByJoinedPrefix(prev.lines, curr) : diffNewLines(prev.lines, curr);
 	}
 
 	private async ensureTracked(owner: string, terminal: HcTerminal, readyMs: number): Promise<TerminalTrack> {
@@ -487,25 +529,6 @@ export class TerminalService {
 		} catch {
 			return fallback;
 		}
-	}
-
-	/** 给新终端的 herdr label：自己的 herdr.space/tab，缺失时沿 parent 链找最近祖先。 */
-	private async inheritedHerdrLabels(): Promise<Record<string, string>> {
-		if (!this.showInHerdr) return {};
-		let address: string | null = this.selfAddress;
-		for (let depth = 0; depth < 8 && address; depth++) {
-			let terminal: HcTerminal;
-			try {
-				terminal = await this.hc.get(address);
-			} catch {
-				return {};
-			}
-			const space = terminal.labels["herdr.space"];
-			const tab = terminal.labels["herdr.tab"];
-			if (space && tab) return { "herdr.space": space, "herdr.tab": tab };
-			address = terminal.parent;
-		}
-		return {};
 	}
 
 	private mapHcError(error: unknown, target?: string): unknown {
@@ -573,4 +596,10 @@ export function windowInfo(terminal: HcTerminal): TerminalWindowInfo {
 		info.exitCode = terminal.exit_code;
 	}
 	return info;
+}
+
+function countNewlines(bytes: Uint8Array): number {
+	let count = 0;
+	for (let i = 0; i < bytes.length; i++) if (bytes[i] === 0x0a) count++;
+	return count;
 }

@@ -25,6 +25,7 @@ import { OutputRing } from "../extensions/lib/terminal/output-ring.ts";
 import { plainText } from "../extensions/lib/terminal/plain-text.ts";
 import { AltScreenTracker } from "../extensions/lib/terminal/alt-screen.ts";
 import { waitFor, type TerminalWait } from "../extensions/lib/terminal/output-wait.ts";
+import { diffByJoinedPrefix, diffNewLines } from "../extensions/lib/terminal/snapshot-diff.ts";
 import { TerminalBroker, type TerminalTrack } from "../extensions/lib/terminal/broker.ts";
 import {
 	TerminalError,
@@ -74,6 +75,10 @@ class FakeStream implements HcAttachStream {
 	}
 	emitData(data: string | Uint8Array): void {
 		if (this.closed) return;
+		const text = typeof data === "string" ? data : Buffer.from(data).toString("utf8");
+		// 首帧/重绘 paint（0x18 ESC[!p...）替换整屏，不是追加文本
+		if (text.startsWith("\x18\x1b[!p")) this.hc.raw.set(this.address, text);
+		else this.hc.raw.set(this.address, (this.hc.raw.get(this.address) ?? "") + text);
 		const bytes = typeof data === "string" ? Buffer.from(data, "utf8") : Buffer.from(data);
 		this.handlers.onData(bytes);
 	}
@@ -101,11 +106,11 @@ class FakeHc implements HcClient {
 	readonly attachParams: HcAttachParams[] = [];
 	nextChannel = 1;
 	nextId = 1;
-	readResult: HcReadResult = { text: "", complete: true, how: "screen" };
+	readonly raw = new Map<string, string>();
 	onAttach?: (params: HcAttachParams, stream: FakeStream) => void;
 	onSend?: (params: HcSendParams) => void | Promise<void>;
 	onKeys?: (params: { terminal: string; keys: string[] }) => void | Promise<void>;
-	onRead?: (params: HcReadParams) => HcReadResult;
+	onRead?: (params: HcReadParams, snapshot: HcReadResult) => HcReadResult;
 
 	record(method: string, params: unknown): void {
 		this.calls.push({ method, params });
@@ -167,10 +172,16 @@ class FakeHc implements HcClient {
 		});
 	}
 
+	snapshot(address: string): HcReadResult {
+		const text = plainText(this.raw.get(address) ?? "").replace(/\n+$/, "");
+		return { text, complete: true, how: "screen" };
+	}
+
 	async read(params: HcReadParams): Promise<HcReadResult> {
 		this.record("read", params);
-		if (this.onRead) return this.onRead(params);
-		return { ...this.readResult };
+		const snap = this.snapshot(params.terminal);
+		if (this.onRead) return this.onRead(params, snap);
+		return snap;
 	}
 
 	async label(params: HcLabelParams): Promise<HcTerminal> {
@@ -251,7 +262,7 @@ class FakeHc implements HcClient {
 
 const FAST = { initialSettleMs: 2, initialMaxMs: 8, discardQuietMs: 10 };
 
-function setup(overrides: { maxTerminals?: number; showInHerdr?: boolean; ringBytes?: number } = {}) {
+function setup(overrides: { maxTerminals?: number; ringBytes?: number } = {}) {
 	const hc = new FakeHc();
 	const dir = mkdtempSync(join(tmpdir(), "pi-terminal-test-"));
 	hc.add(terminal("t0", { labels: { "herdr.space": "s1", "herdr.tab": "tab1" } }));
@@ -266,7 +277,6 @@ function setup(overrides: { maxTerminals?: number; showInHerdr?: boolean; ringBy
 		broker,
 		selfAddress: "t0",
 		maxTerminals: overrides.maxTerminals ?? 8,
-		showInHerdr: overrides.showInHerdr ?? true,
 	});
 	return { hc, dir, broker, service };
 }
@@ -462,7 +472,7 @@ test("open attaches before command and read returns each byte exactly once", asy
 		// 新输出只返回新的
 		hc.emit("t1", "more\r\n");
 		const next = await service.read("owner", { terminal: "t1", wait: "none" });
-		assert.equal(next.output, "more\n");
+		assert.equal(next.output, "more");
 		const third = await service.read("owner", { terminal: "t1", wait: "none" });
 		assert.equal(third.output, "");
 		// labels / parent / keep / no_notify / herdr 继承
@@ -474,8 +484,9 @@ test("open attaches before command and read returns each byte exactly once", asy
 		assert.equal(run.name, "dev");
 		assert.equal(run.labels["pi.term.owner"], "owner");
 		assert.equal(run.labels["pi.term.opener"], "agent");
-		assert.equal(run.labels["herdr.space"], "s1");
-		assert.equal(run.labels["herdr.tab"], "tab1");
+		// 不再继承 herdr.space/herdr.tab：终端以 parent 子终端显示在下一层级，而不是分屏
+		assert.equal(run.labels["herdr.space"], undefined);
+		assert.equal(run.labels["herdr.tab"], undefined);
 		// observer attach 不开 resize_notifications
 		assert.equal(hc.attachParams[0].observe, true);
 		assert.equal(hc.attachParams[0].resize_notifications, undefined);
@@ -495,12 +506,12 @@ test("send and keys read from the cursor saved before writing", async () => {
 		await service.read("owner", { terminal: "t1", wait: "none" }); // 消费基线
 		hc.emit("t1", "before send\r\n");
 		const sent = await service.send("owner", { terminal: "t1", text: "ls", wait: "none" });
-		assert.equal(sent.output, "before send\nsent output\n");
+		assert.equal(sent.output, "before send\nsent output");
 		const afterSend = await service.read("owner", { terminal: "t1", wait: "none" });
 		assert.equal(afterSend.output, "");
 		hc.emit("t1", "more\r\n");
 		const keyed = await service.keys("owner", { terminal: "t1", keys: ["ctrl+c"], wait: "none" });
-		assert.equal(keyed.output, "more\nkey echo\n");
+		assert.equal(keyed.output, "more\nkey echo");
 		assert.equal((await service.read("owner", { terminal: "t1", wait: "none" })).output, "");
 		assert.equal(hc.call("send")[0].params.text, "ls");
 		assert.deepEqual(hc.call("keys")[0].params.keys, ["ctrl+c"]);
@@ -516,16 +527,19 @@ test("capture does not advance the read cursor and full-screen read returns scre
 		await service.open("owner", "D:\\repo", { wait: "none" });
 		await service.read("owner", { terminal: "t1", wait: "none" });
 		hc.emit("t1", "unread delta\r\n");
-		hc.readResult = { text: "SCREEN SNAPSHOT", complete: true, how: "screen" };
+		hc.onRead = (params, snap) => {
+			if (params.lines === 10) return { text: "SCREEN SNAPSHOT", complete: true, how: "screen" };
+			if (params.lines === 0) return { text: "VIM SCREEN", complete: true, how: "screen" };
+			return snap;
+		};
 		const captured = await service.capture("owner", { terminal: "t1", scrollback: 10 });
 		assert.equal(captured.output, "SCREEN SNAPSHOT");
 		assert.equal(captured.complete, true);
 		// capture 不动游标：之前未读的 delta 仍然会被 read 读出
 		const read = await service.read("owner", { terminal: "t1", wait: "none" });
-		assert.equal(read.output, "unread delta\n");
+		assert.equal(read.output, "unread delta");
 		// 全屏：alt-screen 进屏 → read 返回屏幕文本并推进游标；退出后恢复增量
 		hc.emit("t1", "\x1b[?1049h");
-		hc.readResult = { text: "VIM SCREEN", complete: true, how: "screen" };
 		const full = await service.read("owner", { terminal: "t1", wait: "none" });
 		assert.equal(full.screen, true);
 		assert.equal(full.output, "VIM SCREEN");
@@ -573,7 +587,7 @@ test("read wait match returns only new output and timeout keeps the cursor movin
 			timeout: 1,
 		});
 		assert.equal(matched.waited, "match");
-		assert.equal(matched.output, "booting\nREADY on 3000\n");
+		assert.equal(matched.output, "booting\nREADY on 3000");
 		assert.equal((await service.read("owner", { terminal: "t1", wait: "none" })).output, "");
 		const timedOut = await service.read("owner", { terminal: "t1", wait: "quiet", timeout: 0.01 });
 		assert.equal(timedOut.waited, "timeout");
@@ -613,21 +627,19 @@ test("agent terminal cap counts only running agent terminals of the owner", asyn
 	}
 });
 
-test("showInHerdr=false omits inherited herdr labels; sub-agent walks parent chain", async () => {
-	const { hc, dir, broker } = setup({ showInHerdr: false });
+test("new terminals stay in the parent-child hierarchy (no herdr space/tab labels)", async () => {
+	const { hc, dir, service } = setup();
 	try {
-		const serviceOff = new TerminalService({ broker, selfAddress: "t0", showInHerdr: false });
 		hc.onAttach = (_params, stream) => stream.emitData("\x18\x1b[!p");
-		await serviceOff.open("owner", "D:\\repo", { wait: "none" });
-		const labels = hc.call("run")[0].params.labels;
-		assert.equal(labels["herdr.space"], undefined);
-		// 子 agent headless：自己的终端无 herdr label，沿 parent 找祖先 t0
-		hc.add(terminal("t8", { parent: "t0", labels: {} }));
-		const serviceSub = new TerminalService({ broker, selfAddress: "t8", showInHerdr: true });
-		await serviceSub.open("owner", "D:\\repo", { wait: "none" });
-		const subLabels = hc.call("run")[1].params.labels;
-		assert.equal(subLabels["herdr.space"], "s1");
-		assert.equal(subLabels["herdr.tab"], "tab1");
+		await service.open("owner", "D:\\repo", { wait: "none" });
+		const run = hc.call("run")[0].params;
+		assert.equal(run.parent, "t0");
+		assert.equal(run.labels["pi.term.owner"], "owner");
+		assert.equal(run.labels["pi.term.opener"], "agent");
+		// 不复制 herdr.space/herdr.tab：herdr-app 把带 parent 的子终端像子代理一样列在父级下一层，
+		// 而不是在 pi 所在 tab 里分屏
+		assert.equal(run.labels["herdr.space"], undefined);
+		assert.equal(run.labels["herdr.tab"], undefined);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -642,7 +654,8 @@ test("reconnect discards the new paint, marks gap, and never repeats read conten
 				stream.emitData("\x18\x1b[!pinitial screen\r\n");
 				first = false;
 			} else {
-				stream.emitData("\x18\x1b[!pREPEATED SCREEN\r\n");
+				// 重连后的首帧 paint 是当前屏幕快照（旧内容仍在屏幕上），不是新增输出
+				stream.emitData("\x18\x1b[!pinitial screen\r\n");
 			}
 		};
 		await service.open("owner", "D:\\repo", { wait: "none" });
@@ -653,7 +666,7 @@ test("reconnect discards the new paint, marks gap, and never repeats read conten
 		setTimeout(() => hc.emit("t1", "new after reconnect\r\n"), 25);
 		const read = await service.read("owner", { terminal: "t1", match: "new after reconnect", timeout: 1 });
 		assert.equal(read.gap, true);
-		assert.equal(read.output, "new after reconnect\n");
+		assert.equal(read.output, "new after reconnect");
 		assert.doesNotMatch(read.output, /REPEATED/);
 		const next = await service.read("owner", { terminal: "t1", wait: "none" });
 		assert.equal(next.output, "");
@@ -666,15 +679,15 @@ test("reconnect discards the new paint, marks gap, and never repeats read conten
 test("overflow repaint frame is discarded instead of entering the incremental ring", async () => {
 	const { hc, dir, service } = setup();
 	try {
-		hc.onAttach = (_params, stream) => stream.emitData("\x18\x1b[!pinitial");
+		hc.onAttach = (_params, stream) => stream.emitData("\x18\x1b[!pinitial\r\n");
 		await service.open("owner", "D:\\repo", { wait: "none" });
 		await service.read("owner", { terminal: "t1", wait: "none" });
-		hc.emit("t1", "\x18\x1b[!pREPAINT OLD CONTENT");
+		hc.emit("t1", "\x18\x1b[!pinitial\r\n");
 		setTimeout(() => hc.emit("t1", "fresh output\r\n"), 25);
 		const read = await service.read("owner", { terminal: "t1", match: "fresh output", timeout: 1 });
 		assert.equal(read.gap, true);
-		assert.equal(read.output, "fresh output\n");
-		assert.doesNotMatch(read.output, /REPAINT/);
+		assert.equal(read.output, "fresh output");
+		assert.doesNotMatch(read.output, /initial/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -690,7 +703,7 @@ test("reload keeps the same broker cursor: a second service instance reads only 
 		const service2 = new TerminalService({ broker, selfAddress: "t0" });
 		hc.emit("t1", "only new\r\n");
 		const result = await service2.read("owner", { terminal: "t1", wait: "none" });
-		assert.equal(result.output, "only new\n");
+		assert.equal(result.output, "only new");
 		assert.equal(hc.call("attach").length, 1, "reload must not reattach");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -893,7 +906,7 @@ test("extension gates on hc env and enabled setting, and registers one sequentia
 		assert.equal(disabled.commands.size, 0);
 
 		const enabled = fakeExtensionPi({
-			extensionSetting: { "pi-herdr-terminal": { maxTerminals: 4, showInHerdr: false } },
+			extensionSetting: { "pi-herdr-terminal": { maxTerminals: 4 } },
 		});
 		const mod = await import(`../extensions/pi-herdr-terminal.ts?enabled=${Date.now()}`);
 		mod.default(enabled.pi as never);
@@ -968,4 +981,52 @@ test("terminal-list entry renderer draws the entry lines", async () => {
 		theme as never,
 	);
 	assert.match(comp!.render(80).join("\n"), /No terminals in this session\./);
+});
+
+
+// ─── 屏幕快照差集（干净增量文本） ───
+
+test("diffNewLines returns only new or changed lines, stripping appended prefixes", () => {
+	// 光标定位重绘在快照里只是一行最终结果：不重复整屏，也不带中间重画片段
+	assert.equal(
+		diffNewLines(["PS> "], ["PS> echo CAP_ONE; echo CAP_TWO", "CAP_ONE", "CAP_TWO", "PS> "]),
+		"PS> echo CAP_ONE; echo CAP_TWO\nCAP_ONE\nCAP_TWO",
+	);
+	// 行尾追加（打字/进度条）：旧行是新行的前缀时只给追加部分
+	assert.equal(diffNewLines(["PS> "], ["PS> echo"]), "echo");
+	assert.equal(diffNewLines(["base"], ["baseonly new"]), "only new");
+	// 窗口滚动：旧行上移后仍能对齐，只返回新行
+	assert.equal(diffNewLines(["a", "b", "c"], ["b", "c", "d", "e"]), "d\ne");
+	// 清屏后只留 prompt
+	assert.equal(diffNewLines(["old1", "old2"], ["PS> "]), "PS> ");
+	// 无变化
+	assert.equal(diffNewLines(["a", "b"], ["a", "b"]), "");
+});
+
+test("diffByJoinedPrefix handles reflow after resize without resending old content", () => {
+	assert.equal(diffByJoinedPrefix(["abcdef", "ghij"], ["abcd", "efgh", "ij", "kl"]), "kl");
+	assert.equal(diffByJoinedPrefix(["abc", "def"], ["abcdef"]), "");
+});
+
+test("read uses the terminal screen snapshot, not raw redraw bytes", async () => {
+	const { hc, dir, service } = setup();
+	try {
+		hc.onAttach = (_params, stream) => stream.emitData("\x18\x1b[!pPS> \r\n");
+		hc.onRead = (_params, snap) => snap;
+		await service.open("owner", "D:\\repo", { wait: "none" });
+		hc.emit("t1", "\x1b[?25l\x1b[1;4H\x1b[93me\x1b[0m\x1b[?25h");
+		hc.emit("t1", "\x1b[?25l\x1b[1;4H\x1b[93mecho\x1b[0m\x1b[1;8H\x1b[?25h");
+		hc.emit("t1", "\x1b[?25l\x1b[1;4H\x1b[93mecho READY\x1b[0m\x1b[1;14H\x1b[?25h");
+		hc.emit("t1", "\r\nREADY\r\nPS> ");
+		// 真实 hc 的屏幕快照是干净的一行；这里用 onRead 模拟 emulator 的结果
+		const clean = ["PS> echo READY", "READY", "PS> "];
+		hc.onRead = (params, snap) => ((params.lines ?? 0) >= 50 ? { text: clean.join("\n"), complete: true, how: "history" } : snap);
+		const read = await service.read("owner", { terminal: "t1", wait: "none" });
+		assert.doesNotMatch(read.output, /echoREADY|echo READYecho|READYREADY/);
+		// 已返回过的干净行不会第二次返回
+		const again = await service.read("owner", { terminal: "t1", wait: "none" });
+		assert.equal(again.output, "");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
