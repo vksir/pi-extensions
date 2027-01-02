@@ -353,10 +353,31 @@ test("buildWait validates regex and maps quiet/exit/none", () => {
 test("prompt copy is structured and follows the shared prompt file conventions", () => {
 	assert.match(piHerdrTerminalPrompt.declarations.terminal.description, /shared with the person/);
 	assert.match(piHerdrTerminalPrompt.system.snippets.terminal, /shared with the person/);
-	assert.equal(piHerdrTerminalPrompt.results.listEmpty(), "terminal list: no terminals in this session.");
-	assert.equal(piHerdrTerminalPrompt.results.closed("t7"), "terminal t7 closed.");
+	assert.equal(piHerdrTerminalPrompt.results.listText([]), '<terminal_list count="0"/>');
+	assert.equal(piHerdrTerminalPrompt.results.closed("t7"), '<terminal_result action="close" terminal="t7"/>');
 	assert.equal(piHerdrTerminalPrompt.results.leftOut(12), "… 12 characters left out before this");
 	assert.equal(piHerdrTerminalPrompt.errors.noTerminal("x"), "no terminal 'x' in this session.");
+	const xml = piHerdrTerminalPrompt.results.readText(
+		{ terminal: "t7", name: "dev", running: true, foreground: "node", cwd: "/repo" },
+		{ action: "read", output: "line1\nline2", screen: false, skipped: 0 },
+	);
+	assert.equal(
+		xml,
+		[
+			'<terminal_result action="read" terminal="t7" name="dev" state="running node" cwd="/repo">',
+			"  <content>",
+			"    line1",
+			"    line2",
+			"  </content>",
+			"</terminal_result>",
+		].join("\n"),
+	);
+	const withNotes = piHerdrTerminalPrompt.results.readText(
+		{ terminal: "t7", running: true, foregroundUnknown: true },
+		{ action: "send", output: "", screen: false, skipped: 5, waited: "timeout", gap: true },
+	);
+	assert.match(withNotes, /^<terminal_result action="send" terminal="t7" state="running \(cannot tell what is in front\)">/);
+	assert.match(withNotes, /<note>\n {4}\(output may be missing from a reconnect\)\n {4}… 5 characters left out before this\n {4}\(the wait timed out, still running \(cannot tell what is in front\)\)\n {2}<\/note>/);
 });
 
 test("rootIdOf and resolveOwnerId follow pi-herdr-agent conventions", () => {
@@ -792,9 +813,11 @@ test("list returns session rows with opener, cwd and derived foreground/exit sta
 		assert.equal(rows[1].opener, "person");
 		assert.equal(rows[1].running, false);
 		assert.equal(rows[1].exitCode, 2);
-		const text = rows.map((r) => piHerdrTerminalPrompt.results.listRow(r)).join("\n");
-		assert.match(text, /t2 — dev · D:\\proj · opened by agent · running node/);
-		assert.match(text, /t3 — D:\\repo · opened by person · exited with code 2/);
+		const text = piHerdrTerminalPrompt.results.listText(rows);
+		assert.match(text, /^<terminal_list count="2">/);
+		assert.match(text, /<terminal address="t2" name="dev" cwd="D:\\proj" opener="agent" state="running node"\/>/);
+		assert.match(text, /<terminal address="t3" cwd="D:\\repo" opener="person" state="exited with code 2"\/>/);
+		assert.match(text, /<\/terminal_list>$/);
 		// 直接启动的程序（argv 不是 shell）：即使 pid 相同也显示 running
 		const direct = windowInfo(
 			terminal("t4", {
@@ -970,6 +993,24 @@ test("terminal TUI call lines show action, target and arguments; errors render r
 		{ args: {}, keyHint: () => "ctrl+o" } as never,
 	);
 	assert.match(errorResult.render(80).join("\n"), /Error: no terminal 'x' in this session\./);
+	const xmlResult = renderTerminalResult(
+		{
+			content: [
+				{
+					type: "text",
+					text: '<terminal_result action="read" terminal="t7" name="dev" state="running node" cwd="/repo">\n  <content>\n    hello\n  </content>\n</terminal_result>',
+				},
+			],
+			details: { action: "read", terminal: "t7" },
+		},
+		{ expanded: true, isPartial: false },
+		theme as never,
+		{ args: {}, keyHint: () => "ctrl+o" } as never,
+	);
+	const display = xmlResult.render(80).join("\n");
+	assert.match(display, /terminal read t7 \(dev\) · running node · \/repo/);
+	assert.match(display, /hello/);
+	assert.doesNotMatch(display, /<terminal_result|<content>/);
 });
 
 test("terminal-list entry renderer draws the entry lines", async () => {

@@ -29,6 +29,8 @@ export type TerminalWaited = "quiet" | "exit" | "match" | "timeout" | "closed";
 
 /** 读取结果（read / open / send / keys 共用）的附加字段。 */
 export interface TerminalReadView {
+	/** 工具动作名：open / send / keys / read（写到 XML 的 action 属性）。 */
+	action: string;
 	output: string;
 	screen: boolean;
 	skipped: number;
@@ -51,6 +53,52 @@ export interface TerminalCaptureView {
 export interface TerminalListRowView extends TerminalPromptView {
 	opener: "agent" | "person";
 	cwd: string;
+}
+
+
+/** XML 属性值清理：参考 pi-herdr-agent 的 attr，去掉会破坏属性的字符，换行压成空格。 */
+function xmlAttr(value: string): string {
+	return value.replace(/["<>\r\n]/g, "");
+}
+
+/** XML 正文缩进：每行非空加 4 格，空行保持空行；去掉尾部空行避免在 </content> 前多出空行。 */
+function indentXmlBody(text: string): string[] {
+	const trimmed = text.replace(/\n+$/, "");
+	if (trimmed === "") return [];
+	return trimmed.split("\n").map((line) => (line ? `    ${line}` : ""));
+}
+
+/** 拼一组 XML 属性（跳过 undefined）。 */
+function attrs(pairs: readonly [string, string | undefined][]): string {
+	return pairs
+		.filter((pair): pair is [string, string] => pair[1] !== undefined && pair[1] !== "")
+		.map(([key, value]) => ` ${key}="${xmlAttr(value)}"`)
+		.join("");
+}
+
+/** 单终端结果信封：根元素 + content + note；对齐 pi-herdr-agent 的 agent_message 格式。 */
+function terminalResultXml(
+	action: string,
+	view: TerminalPromptView,
+	state: string,
+	output: string,
+	notes: readonly string[],
+	extraAttrs: readonly [string, string | undefined][] = [],
+): string {
+	const head = `<terminal_result${attrs([
+		["action", action],
+		["terminal", view.terminal],
+		["name", view.name],
+		["state", state],
+		["cwd", view.cwd],
+		...extraAttrs,
+	])}>`;
+	const lines = [head, "  <content>", ...indentXmlBody(output), "  </content>"];
+	if (notes.length > 0) {
+		lines.push("  <note>", ...notes.map((note) => `    ${note}`), "  </note>");
+	}
+	lines.push("</terminal_result>");
+	return lines.join("\n");
 }
 
 export const piHerdrTerminalPrompt = {
@@ -111,7 +159,7 @@ export const piHerdrTerminalPrompt = {
 	// ─── 每次调用·工具返回 ───
 
 	results: {
-		/** 每次调用。窗口状态短语。 */
+		/** 每次调用。窗口状态短语（同时用作 XML state 属性与工具结果的模型状态描述）。 */
 		stateText(view: TerminalPromptView): string {
 			if (!view.running) {
 				return view.exitCode === undefined ? "ended" : `exited with code ${view.exitCode}`;
@@ -124,32 +172,24 @@ export const piHerdrTerminalPrompt = {
 			return "at the prompt";
 		},
 
-		/** 每次调用。结果头行：terminal t7 (dev) · running node · /repo。 */
-		windowHeader(view: TerminalPromptView, fullScreen = false): string {
-			const name = view.name ? ` (${view.name})` : "";
-			const state = this.stateText(view);
-			const cwd = view.cwd ? ` · ${view.cwd}` : "";
-			const screen = fullScreen ? " · full-screen program, its screen:" : "";
-			return `terminal ${view.terminal}${name} · ${state}${cwd}${screen}`;
-		},
-
-		/** 每次调用。read / open / send / keys 的回答正文。 */
+		/** 每次调用。read / open / send / keys 的 XML 回答。 */
 		readText(view: TerminalPromptView, extra: TerminalReadView): string {
-			const lines = [this.windowHeader(view, extra.screen)];
-			if (extra.gap) lines.push(this.gapNote());
-			if (extra.screenOnly) lines.push(this.screenOnly(extra.screenOnly));
-			if (extra.skipped > 0) lines.push(this.leftOut(extra.skipped));
-			if (extra.output !== "") lines.push(extra.output);
-			if (extra.waited === "timeout" && view.running) lines.push(this.waitTimedOut(view));
-			return lines.join("\n");
+			const state = piHerdrTerminalPrompt.results.stateText(view);
+			const notes: string[] = [];
+			if (extra.gap) notes.push(piHerdrTerminalPrompt.results.gapNote());
+			if (extra.screenOnly) notes.push(piHerdrTerminalPrompt.results.screenOnly(extra.screenOnly));
+			if (extra.skipped > 0) notes.push(piHerdrTerminalPrompt.results.leftOut(extra.skipped));
+			if (extra.waited === "timeout" && view.running) {
+				notes.push(piHerdrTerminalPrompt.results.waitTimedOut(view));
+			}
+			return terminalResultXml(extra.action, view, state, extra.output, notes, extra.screen ? [["screen", "true"]] : []);
 		},
 
-		/** 每次调用。capture 的回答正文。 */
+		/** 每次调用。capture 的 XML 回答。 */
 		captureText(view: TerminalPromptView, extra: TerminalCaptureView): string {
-			const lines = [this.windowHeader(view)];
-			if (!extra.complete) lines.push(this.incomplete(extra.why));
-			if (extra.output !== "") lines.push(extra.output);
-			return lines.join("\n");
+			const state = piHerdrTerminalPrompt.results.stateText(view);
+			const notes = extra.complete ? [] : [piHerdrTerminalPrompt.results.incomplete(extra.why)];
+			return terminalResultXml("capture", view, state, extra.output, notes);
 		},
 
 		/** 每次调用。重连/丢弃整屏后可能有输出缺口。 */
@@ -162,22 +202,37 @@ export const piHerdrTerminalPrompt = {
 		leftOut: (count: number) => `… ${count} characters left out before this`,
 
 		/** 每次调用。等待超时后仍在运行。 */
-		waitTimedOut: (view: TerminalPromptView) => `(the wait timed out, still ${piHerdrTerminalPrompt.results.stateText(view)})`,
+		waitTimedOut: (view: TerminalPromptView) =>
+			`(the wait timed out, still ${piHerdrTerminalPrompt.results.stateText(view)})`,
 
 		/** 每次调用。capture 结果不完整。 */
 		incomplete: (why?: string | null) => (why ? `(incomplete: ${why})` : "(incomplete)"),
 
-		/** 每次调用。列表为空。 */
-		listEmpty: () => "terminal list: no terminals in this session.",
-
-		/** 每次调用。列表行；表格型文本，允许 `·` 与 `—`。 */
-		listRow(row: TerminalListRowView): string {
-			const name = row.name ? `${row.name} · ` : "";
-			return `${row.terminal} — ${name}${row.cwd} · opened by ${row.opener} · ${piHerdrTerminalPrompt.results.stateText(row)}`;
+		/** 每次调用。list 的 XML 回答：空列表自闭合，非空每行一个 self-closing terminal 元素。 */
+		listText(rows: readonly TerminalListRowView[]): string {
+			if (rows.length === 0) return '<terminal_list count="0"/>';
+			const lines = [`<terminal_list count="${rows.length}">`];
+			for (const row of rows) {
+				const state = piHerdrTerminalPrompt.results.stateText(row);
+				lines.push(
+					`  <terminal${attrs([
+						["address", row.terminal],
+						["name", row.name],
+						["cwd", row.cwd],
+						["opener", row.opener],
+						["state", state],
+					])}/>`,
+				);
+			}
+			lines.push("</terminal_list>");
+			return lines.join("\n");
 		},
 
 		/** 每次调用。关闭成功。 */
-		closed: (terminal: string) => `terminal ${terminal} closed.`,
+		closed: (terminal: string) => `<terminal_result${attrs([
+			["action", "close"],
+			["terminal", terminal],
+		])}/>`,
 	},
 
 	// ─── 每次调用·错误（由扩展拼上 ERROR_PREFIX） ───

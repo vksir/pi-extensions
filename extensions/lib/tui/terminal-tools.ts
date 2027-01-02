@@ -102,6 +102,55 @@ function resultText(result: AgentToolResult<unknown>): string {
 	return block && block.type === "text" ? block.text : "";
 }
 
+/** 解析 XML 标签属性（`key="value"`）；只用于把模型格式还原成人可读的卡片文本。 */
+function parseAttrs(tag: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const match of tag.matchAll(/([a-zA-Z0-9_-]+)="([^"]*)"/g)) out[match[1]!] = match[2]!;
+	return out;
+}
+
+/** 把 XML 工具结果还原成 TUI 展示文本（面板不直接显示标签）。 */
+function displayTextFromXml(raw: string): string {
+	const listRoot = raw.match(/^<terminal_list\b([^>]*)\/>/);
+	if (listRoot) return "terminal list: no terminals in this session.";
+	if (raw.startsWith("<terminal_list")) {
+		const lines = ["terminal list"];
+		for (const match of raw.matchAll(/<terminal\b([^>]*)\/>/g)) {
+			const a = parseAttrs(match[1]!);
+			const name = a.name ? ` (${a.name})` : "";
+			const parts = [`${a.address}${name}`];
+			if (a.cwd) parts.push(a.cwd);
+			if (a.opener) parts.push(`opened by ${a.opener}`);
+			if (a.state) parts.push(a.state);
+			lines.push(`  ${parts.join(" · ")}`);
+		}
+		return lines.join("\n");
+	}
+	const single = raw.match(/^<terminal_result\b([^>]*)\/>/);
+	if (single) {
+		const a = parseAttrs(single[1]!);
+		return `terminal ${a.action ?? ""} ${a.terminal ?? ""} closed.`.replace(/\s+/g, " ").trim();
+	}
+	const root = raw.match(/^<terminal_result\b([^>]*)>/);
+	if (!root) return raw;
+	const a = parseAttrs(root[1]!);
+	const name = a.name ? ` (${a.name})` : "";
+	const state = a.state ? ` · ${a.state}` : "";
+	const cwd = a.cwd ? ` · ${a.cwd}` : "";
+	const screen = a.screen === "true" ? " · full-screen screen" : "";
+	const header = `terminal ${a.action ?? ""} ${a.terminal ?? ""}${name}${state}${cwd}${screen}`.replace(/\s+/g, " ");
+	const contentMatch = raw.match(/<content>\n?([\s\S]*?)\n? {2}<\/content>/);
+	const body = (contentMatch?.[1] ?? "")
+		.split("\n")
+		.map((line) => line.replace(/^ {4}/, ""))
+		.join("\n");
+	const noteMatch = raw.match(/<note>\n?([\s\S]*?)\n? {2}<\/note>/);
+	const notes = noteMatch
+		? noteMatch[1]!.split("\n").map((line) => line.replace(/^ {4}/, "")).filter(Boolean)
+		: [];
+	return [header, ...notes, ...(body === "" ? [] : [body])].join("\n");
+}
+
 /** `terminal` 工具的结果行：错误红字；成功折叠显示最后 5 个视觉行，展开显示全文。 */
 export const renderTerminalResult: NonNullable<ToolRenderers["renderResult"]> = (
 	result: AgentToolResult<TerminalToolDetails>,
@@ -114,9 +163,10 @@ export const renderTerminalResult: NonNullable<ToolRenderers["renderResult"]> = 
 	if (context.isError || details?.error) {
 		return new Text(theme.fg("error", text || `Error: ${details?.error ?? ""}`), 0, 0);
 	}
-	if (options.expanded) return new Text(theme.fg("muted", text), 0, 0);
+	const display = displayTextFromXml(text);
+	if (options.expanded) return new Text(theme.fg("muted", display), 0, 0);
 	return new VisualTailPreview({
-		text: text
+		text: display
 			.split("\n")
 			.map((line) => (line ? theme.fg("muted", line) : line))
 			.join("\n"),

@@ -376,6 +376,7 @@ node --test 'tests/pi-herdr-agent.test.ts'
 - `capture { terminal, scrollback? }`：hc `terminal.read` 的屏幕 + 历史纯文本，**不动读游标**。
 - `list` / `close { terminal }`：列出本会话终端（含 person / 已结束）；关闭会 kill + rm 并释放流/环/游标。
 - 等待字段（open / send / keys / read 共用，Pi Roam 同款）：`wait: quiet | exit | none`、`match`（JS 多行正则，可 `(?i)`）、`ignoreCase`、`timeout`（≤120s，超时不是错误，`waited` 报结束原因）。
+- 工具成功返回为 XML（参考 pi-herdr-agent 的 `<agent_message>` 信封）：单终端动作返回 `<terminal_result action="read" terminal="t7" name="dev" state="running node" cwd="/repo" screen="true"><content>…</content><note>…</note></terminal_result>`（`<content>`/`<note>` 各缩进 4 格）；`list` 返回 `<terminal_list count="N">` 与 `<terminal …/>` 行；`close` 返回自闭合 `<terminal_result action="close" terminal="t7"/>`。错误仍保持 `Error: <message>.` 前缀。
 
 共享与生命周期（非显然约束）：
 

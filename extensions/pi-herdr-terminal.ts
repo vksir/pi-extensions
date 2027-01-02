@@ -94,6 +94,7 @@ function readTerminalSettings(pi: ExtensionAPI): TerminalSettings {
 /** 工具结果：把头行/状态文本拼成给模型看的文本，同时把结构化信息放进 details 供 TUI 用。 */
 function readAnswer(action: TerminalAction, result: TerminalReadResult) {
 	const text = piHerdrTerminalPrompt.results.readText(result, {
+		action,
 		output: result.output,
 		screen: result.screen,
 		skipped: result.skipped,
@@ -283,7 +284,7 @@ export default function (pi: ExtensionAPI) {
 					}
 					case "list": {
 						const rows = await service.list(owner);
-						const text = rows.length === 0 ? prompt.results.listEmpty() : rows.map((row) => prompt.results.listRow(row)).join("\n");
+						const text = prompt.results.listText(rows);
 						return {
 							content: [{ type: "text" as const, text }],
 							details: { action: "list" } satisfies TerminalToolDetails,
