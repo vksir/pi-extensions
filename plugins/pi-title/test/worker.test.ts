@@ -177,7 +177,7 @@ async function seededSettings(): Promise<ThingId> {
 }
 
 /** Writes `patch` into the title settings thing seeded in Pi, as the machine's owner. */
-async function setTitleSettings(patch: { enabled?: boolean; model?: ModelChoice | null }): Promise<void> {
+async function setTitleSettings(patch: { enabled?: boolean }): Promise<void> {
 	const thing = await seededSettings();
 	await t.host.root(
 		async (ctx) => {
@@ -219,23 +219,4 @@ it("names nothing while the switch is off", ONLY_WITH_SYMLINKS, async () => {
 	await namedAs(session, MESSAGE);
 	await new Promise((resolve) => setTimeout(resolve, 500));
 	assert.equal(await nameOf(session), MESSAGE, "the built-in first-message name stays");
-});
-
-it("uses the configured title model when it is offered", ONLY_WITH_SYMLINKS, async () => {
-	const sessionProvider = await providerWith(["Done."]);
-	const titleProvider = await providerWith(['{"title": "Configured title"}']);
-	await setTitleSettings({ model: fauxChoice(titleProvider) });
-	const session = await makeSession("Session", fauxChoice(sessionProvider), { fromFirstMessage: true });
-	await say(session, MESSAGE);
-	await namedAs(session, "Configured title");
-});
-
-it("falls back to the session's model when the configured one is not offered", ONLY_WITH_SYMLINKS, async () => {
-	const sessionProvider = await providerWith(['{"title": "Fallback title"}']);
-	await setTitleSettings({
-		model: { provider: "missing-provider" as ProviderId, model: ids.model("missing-model"), thinking: "off" },
-	});
-	const session = await makeSession("Session", fauxChoice(sessionProvider), { fromFirstMessage: true });
-	await say(session, MESSAGE);
-	await namedAs(session, "Fallback title");
 });

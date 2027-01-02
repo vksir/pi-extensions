@@ -8,48 +8,50 @@
 //   chose is never replaced: the run waits for the built-in naming to land only while the name is still the one seen
 //   with the first input (`settleRawName`), and drops the title when the name changed meanwhile.
 // - The settings in effect along the session's path (`vksir.title.settings`, held through `HeldThings`): `enabled`
-//   (off: no model call) and `model` (null: the session's own model).
-// - A title follows the configured model choice when the session's providers offer it, else the session's model.
-//   Requests go straight through pi-ai (`model-call.ts`), never through the harness: the transcript stays untouched.
+//   (off: no model call).
+// - The title model is the session's own model (`SessionSettings.model`). The request goes through the harness's
+//   `Models` (grabbed from a `GenerationTask` `beforeRequest` hook): the providers plugin authorizes each request
+//   against the model definition's revision at dispatch, as for the agent's own requests, so every kind of provider
+//   (signed in, a models.json entry, a compatible endpoint) works; no configured title model would be in the harness's
+//   `Models`, whose definitions are fetched for the session's models in use alone. Nothing is placed in any
+//   conversation's transcript.
 // - Up to 3 attempts (0/1s/3s); every failure is silent and leaves the built-in name; a request in flight counts in
 //   `WorkerBusy` so an idle worker is not stopped midway.
 //
 // The plugin contributes an empty part for its settings kind (so the holding lists the settings things) and an
-// interface-wide part over `ModelProvider` (so the holding lists the held providers at this plugin's own slot).
+// always-installed extension whose `beforeRequest` hook hands this worker's naming run the harness's `Models`.
 
 import {
+	awaitWithContext,
 	type Ctx,
 	contribute,
 	defineFacet,
-	type KindName,
 	type Reference,
 	type RegistryValue,
-	type SessionId,
 	sleep,
-	type TableItem,
 	until,
 	type Workspace,
 	type Writable,
 	withCancel,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { conversationId, inputAuthor, type ModelChoice, saidParts } from "@earendil-works/pi-roam/v1/harness";
-import { ModelProvider, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { conversationId, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import {
 	type Api,
 	type Conversation,
+	defineExtension,
 	type EntryRecord,
+	GenerationTask,
+	hook,
 	type Model,
-	type Provider,
+	type Models,
 	WorkerBusy,
-	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import {
+	HarnessPlugins,
 	type HeldThing,
 	HeldThings,
 	type Holding,
-	type InterfaceHeld,
-	interfaceSlot,
 	type KnownSettings,
 	type OpenHarness,
 	SessionHarness,
@@ -57,7 +59,6 @@ import {
 	type SessionSettings as SessionSettingsValue,
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { ModelProviderCode, type ModelProviderRequests } from "@earendil-works/pi-roam/v1/worker/providers";
 import { piTitlePrompt } from "../prompt/pi-title.ts";
 import { TitleSettingsKind } from "./contract.ts";
 import { completeTitle } from "./model-call.ts";
@@ -73,35 +74,46 @@ type Cursor = Parameters<Conversation["entries"]>[2];
 /** How often the main conversation is looked at while it has no input yet. */
 const INPUT_POLL_MS = 200;
 
-/** What a worker's naming run reads: the registries of its contribution. */
+/** What a worker's naming run reads: the registries of its contribution and the harness's `Models` once seen. */
 interface NamingSources {
-	readonly session: SessionId;
 	readonly held: RegistryValue<Holding | undefined | null>;
 	readonly settings: RegistryValue<SessionSettingsValue | undefined | null>;
 	readonly harnesses: RegistryValue<OpenHarness | undefined>;
-	readonly code: RegistryValue<ReadonlyMap<KindName, TableItem<ModelProviderRequests>>>;
-	readonly loaded: Map<string, Promise<Provider | undefined>>;
+	/** Resolves at the first request attempt of any run with the harness's `Models` collection. */
+	readonly models: Promise<Models>;
 }
 
 export default defineFacet((host, self) => {
 	// The settings kind's empty part: the agents hold its things, so the holding gives them to this plugin's worker.
 	thingHarness(self, TitleSettingsKind, () => ({}));
-	// This plugin's interface-wide part over model providers: an empty part (no tools, no prompt), so the holding lists
-	// the held providers at this plugin's own slot.
-	thingHarness(self, ModelProvider, () => ({}));
 
 	contribute(host, titlePlugin.id("worker"), (object) => {
-		const runtime = object.registry(WorkerRuntime);
 		const held = object.registry(HeldThings);
 		const settings = object.registry(SessionSettings);
 		const harnesses = object.registry(SessionHarness);
-		const code = object.registry(ModelProviderCode);
 		const busy = object.writable(0);
 		object.contribute(WorkerBusy, busy);
-		const loaded = new Map<string, Promise<Provider | undefined>>();
+		let resolveModels: (models: Models) => void = () => {};
+		const firstModels = new Promise<Models>((resolve) => {
+			resolveModels = resolve;
+		});
+		// The harness gives its `Models` to hooks only: capture it at the first request attempt (of any conversation).
+		object.contribute(HarnessPlugins, [
+			defineExtension({
+				name: titlePlugin.id("agent"),
+				hooks: [
+					hook(GenerationTask, {
+						beforeRequest: (_request, api) => {
+							resolveModels(api.models);
+							return undefined;
+						},
+					}),
+				],
+			}),
+		]);
 		object.onLive(async (ctx) => {
 			try {
-				await nameSession({ session: runtime.value.session, held, settings, harnesses, code, loaded, busy }, ctx);
+				await nameSession({ held, settings, harnesses, models: firstModels, busy }, ctx);
 			} catch {
 				// Naming is icing: a failed wait or request leaves the session with the built-in name.
 			}
@@ -118,8 +130,7 @@ async function nameSession(sources: NamingSources & { readonly busy: Writable<nu
 		(now) => now != null && now.here.state.value.kind === "live",
 		ctx,
 	)) as Holding;
-	const effective = settingsInEffect(holding);
-	if (!effective.enabled) return;
+	if (!titlesEnabled(holding)) return;
 
 	// Wait for the session's settings, the main conversation, and the open harness.
 	const known = (await until(sources.settings, (now) => now != null && now.known === true, ctx)) as KnownSettings;
@@ -141,8 +152,7 @@ async function nameSession(sources: NamingSources & { readonly busy: Writable<nu
 	});
 	if (!raw) return;
 
-	const providers = heldProviders(holding);
-	const target = await resolveModel(sources, known, effective.model, providers, ctx);
+	const target = await resolveModel(sources.models, known, ctx);
 	if (target === undefined) return;
 
 	const user = truncateInput(said);
@@ -151,10 +161,8 @@ async function nameSession(sources: NamingSources & { readonly busy: Writable<nu
 		await runAutoTitle({
 			attempt: () =>
 				completeTitle({
-					provider: target.held,
-					code: target.code,
-					model: target.definition,
-					thinking: target.thinking,
+					models: target.models,
+					model: target.model,
 					system: piTitlePrompt.sessionTitle.system,
 					user,
 					context: ctx,
@@ -172,91 +180,32 @@ async function nameSession(sources: NamingSources & { readonly busy: Writable<nu
 	}
 }
 
-/** The title settings in effect along the session's path (nearest settings thing), or the defaults (on, session model). */
-function settingsInEffect(holding: Holding): { readonly enabled: boolean; readonly model: ModelChoice | null } {
+/** The title settings in effect along the session's path (nearest settings thing), or the default (on). */
+function titlesEnabled(holding: Holding): boolean {
 	const nearest = holding.things.get(TitleSettingsKind.name)?.at(-1) as
 		| HeldThing<typeof TitleSettingsKind>
 		| undefined;
-	if (nearest === undefined) return { enabled: true, model: null };
+	if (nearest === undefined) return true;
 	const read = withTicks(nearest.ref, "read");
-	if (read === undefined) return { enabled: true, model: null };
-	return { enabled: read.enabled.value, model: read.model.value };
+	return read === undefined ? true : read.enabled.value;
 }
 
-/** The model providers the session's agent holds, through this plugin's interface-wide part slot. */
-function heldProviders(holding: Holding): readonly InterfaceHeld<typeof ModelProvider>[] {
-	const slot = holding.things.get(interfaceSlot(ModelProvider.name, titlePlugin.name));
-	if (slot !== undefined) return slot as unknown as readonly InterfaceHeld<typeof ModelProvider>[];
-	// Fallback: whatever the holding lists that implements the interface (deduplicated by thing).
-	const found = new Map<string, HeldThing>();
-	for (const list of holding.things.values()) {
-		for (const held of list) {
-			if (held.implements === ModelProvider.name) found.set(held.thing, held);
-		}
-	}
-	return [...found.values()] as unknown as readonly InterfaceHeld<typeof ModelProvider>[];
-}
-
-/** The title model: the configured choice when offered, else the session's model; undefined when neither can be used. */
+/**
+ * The session's model in the harness's `Models` collection; undefined when the session has none or the collection
+ * doesn't offer it. Waits for the collection (the first request attempt of a run resolves it).
+ */
 async function resolveModel(
-	sources: NamingSources,
+	pending: Promise<Models>,
 	known: KnownSettings,
-	configured: ModelChoice | null,
-	providers: readonly InterfaceHeld<typeof ModelProvider>[],
 	ctx: Ctx,
-): Promise<
-	| {
-			readonly held: InterfaceHeld<typeof ModelProvider>;
-			readonly code: Provider;
-			readonly definition: Model<Api>;
-			readonly thinking: string | undefined;
-	  }
-	| undefined
-> {
-	const choices: readonly { readonly choice: ModelChoice; readonly thinking: string | undefined }[] = [
-		...(configured === null ? [] : [{ choice: configured, thinking: configured.thinking }]),
-		// The session's own model: no reasoning options (the model itself, never its thinking level).
-		...(known.model === null ? [] : [{ choice: known.model, thinking: undefined }]),
-	];
-	if (choices.length === 0) return undefined;
-
-	const models = withTicks(await ctx.get(SessionModels, { workspace: sources.session, agents: "own" }), "worker");
-	if (models === undefined) return undefined;
-	try {
-		await until(models.complete, (complete) => complete === true, ctx);
-	} catch {
-		return undefined;
-	}
-
-	const seen = new Set<string>();
-	for (const { choice, thinking } of choices) {
-		const key = `${choice.provider}\u0000${choice.model}`;
-		if (seen.has(key)) continue;
-		seen.add(key);
-		const held = providers.find((provider) => provider.thing === choice.provider && provider.granted.has("use"));
-		if (held === undefined) continue;
-		let definition: Model<Api>;
-		try {
-			definition = (await models.definition({ provider: choice.provider, model: choice.model }, ctx)) as Model<Api>;
-		} catch {
-			continue; // not offered here
-		}
-		const code = await codeFor(sources, held.kind);
-		if (code === undefined) continue;
-		return { held, code, definition, thinking };
-	}
-	return undefined;
-}
-
-/** The pi-ai request code of provider kind `kind`, loaded once (undefined when the kind gives none or loading fails). */
-function codeFor(sources: NamingSources, kind: KindName): Promise<Provider | undefined> {
-	let made = sources.loaded.get(kind);
-	if (made === undefined) {
-		const entry = sources.code.value.get(kind)?.value;
-		made = entry === undefined ? Promise.resolve(undefined) : entry.load().catch(() => undefined);
-		sources.loaded.set(kind, made);
-	}
-	return made;
+): Promise<{ readonly models: Models; readonly model: Model<Api> } | undefined> {
+	const choice = known.model;
+	if (choice === null) return undefined;
+	const models = await awaitWithContext(pending, ctx);
+	const found = models.getModel(choice.provider, choice.model) as Model<Api> | undefined;
+	if (found === undefined) return undefined;
+	// The model under its model provider's own id (the thing id a choice names).
+	return { models, model: { ...found, provider: choice.provider as Model<Api>["provider"] } };
 }
 
 /** Waits for the main conversation's first input entry; its said text ("" for an input with nothing to say). */
