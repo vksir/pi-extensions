@@ -6,7 +6,7 @@
 
 ## 什么时候命名
 
-- 会话的 worker 跟随主会话（`SessionSettings.main`）的 Durable entries，找到第一条输入（`inputAuthor` 非空的 entry，取 `saidParts` 的 said 文本，与内置命名同源；任何作者都算）。
+- **触发**：常驻 extension 的 `GenerationTask` `beforeRequest` 钩子第一次在主对话的请求上被调时（首条输入启动的第一次 run），由钩子拿到 harness 的 `Models`；随后读一次主对话 Durable entries 里的第一条输入（`inputAuthor` 非空的 entry，取 `saidParts` 的 said 文本，与内置命名同源；任何作者都算）。不轮询：只打开不发消息（没有 run）的会话不触发，下次发消息时补上。
 - `said` 为空，或内置原文名 `nameFrom(said)` 为空 → 放弃。
 - **只认内置原文名**：
   - 发现首条输入时名字已经等于 `nameFrom(said)`（内置命名已落地，或插件/worker 重启后仍是原文名）→ 继续。

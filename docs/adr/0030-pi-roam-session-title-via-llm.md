@@ -5,6 +5,7 @@ Pi Roam 对 `nameFromFirstMessage` 新建的会话（coding app 的 Start、add 
 ## 决策
 
 - **只认内置原文名**：`nameFrom(said)` 与 Pi Roam `plugins/sessions/naming.ts` 同口径。发现首条输入时名字已是原文名（内置命名已落地或 worker 重启）→ 继续；名字仍是发现输入时的名字（stand-in）→ 最多等 10 秒让内置命名落地，落到原文名才继续，落到别的名字或超时 → 放弃且**不调模型**（显式起名的会话不花这次调用）；其他名字 → 放弃。之后模型调用期间（最多 3 次，退避 0/1/3 秒）每次前与拿到标题后都重查名字，不再是原文名就丢弃。
+- **触发是主对话的第一次请求，不轮询**：常驻 extension 的 `GenerationTask` `beforeRequest` 钩子（主对话的请求上；子对话的请求在 settings 已知后忽略）第一次被调时 resolve 一个 promise，带上 `api.models`；此时首条输入已提交、run 已开始，翻一页 Durable entries 取第一条输入。只打开无 run 的旧会话等到下次发消息。（最初版是每 200ms 轮询 entries，已去掉。）
 - **不碰 `standIn`**：`standIn` 不对外暴露，所以不抢在内置命名前面改名，只在内置命名之后用「名字等于原文名」识别自动名。改名用 worker 自己会话 Workspace 的 `rename` tick（会话自己的 agent 本来就有 Rename），不走 server。
 - **老会话回填**：名字仍是首条消息原文的旧会话，在它下一次有 run（发消息等，`beforeRequest` 钩子被调）时补起一次名；名字已是标题或人名的不会。成功一次后名字不再等于原文名，继续对话不重复调用。
 - **默认开启**：`vksir.title.settings.enabled` 默认 `true`（装了就是要它生效，设置里可关）；关闭时 worker 在做任何等待前就返回，不调模型。
