@@ -35,6 +35,14 @@ export interface HcStatus {
 	title?: string;
 }
 
+/** 终端前台进程组（`terminal.get` / `list` 的 `foreground` 字段）。 */
+export interface HcForeground {
+	argv: string[];
+	cwd: string;
+	name: string;
+	pid: number;
+}
+
 /** `terminal.list` / `terminal.get` 返回的终端记录（只声明本模块用得到的字段）。 */
 export interface HcTerminal {
 	address: string;
@@ -49,6 +57,15 @@ export interface HcTerminal {
 	title: string;
 	exit_code?: number | null;
 	reason?: string | null;
+	pid?: number | null;
+	cols?: number;
+	rows?: number;
+	foreground?: HcForeground | null;
+	created_ms?: number;
+	finished_ms?: number | null;
+	signal?: number | null;
+	screen?: string;
+	reported?: boolean;
 }
 
 export interface HcWaitResult {
@@ -87,6 +104,8 @@ export interface HcRunParams {
 	env?: Record<string, string>;
 	no_notify?: boolean;
 	rm?: boolean;
+	/** 丢失后原地恢复（重启为 shell 或 OSC 7577 resume）；herdr-app 接管终端也依赖它。 */
+	keep?: boolean;
 	/** 启动后等到它不再 working（对 agent 就是等它就绪）再返回。 */
 	wait?: boolean;
 	/** 与 `wait` 配合：多少秒后 check-in，程序继续跑。 */
@@ -99,6 +118,9 @@ export interface HcSendParams {
 	caller?: string;
 	/** 只在对方状态恰好是这个时发送；变了就报 status_mismatch。 */
 	if?: "idle" | "working";
+	force?: boolean;
+	wait?: boolean;
+	timeout?: number;
 }
 
 export interface HcWaitParams {
@@ -106,6 +128,8 @@ export interface HcWaitParams {
 	caller?: string;
 	/** 秒；超时是 check-in，不是错误。 */
 	timeout?: number;
+	/** 等新输出包含该纯文本子串（只匹配等待开始之后的输出）。 */
+	output?: string;
 }
 
 export interface HcLabelParams {
@@ -119,6 +143,59 @@ export interface HcKeysParams {
 	caller?: string;
 	/** 按键名：`enter` / `esc` / `ctrl+d` / `a` ... */
 	keys: string[];
+}
+
+export interface HcListParams {
+	all?: boolean;
+	labels?: Record<string, string>;
+}
+
+export interface HcReadParams {
+	terminal: string;
+	lines?: number;
+	caller?: string;
+}
+
+export interface HcReadResult {
+	text: string;
+	complete: boolean;
+	how: "screen" | "history" | "stitched" | string;
+	why?: string | null;
+}
+
+export interface HcAttachParams {
+	terminal: string;
+	cols: number;
+	rows: number;
+	observe?: boolean;
+	history?: number;
+	caller?: string;
+	/** 观察者是否理解 core-to-viewer RESIZE 在替换画面之前；增量输出代理不要开。 */
+	resize_notifications?: boolean;
+	display?: Record<string, unknown>;
+	resumed?: boolean;
+}
+
+export interface HcAttachResult {
+	channel: number;
+	terminal: HcTerminal;
+	resize_notifications?: boolean;
+	automatic_input?: boolean;
+}
+
+export interface HcAttachHandlers {
+	/** 收到该 attach 通道的 DATA 帧；返回后客户端自动回 CREDIT。 */
+	onData(payload: Buffer): void;
+	/** core 发来 CLOSE 帧（程序结束/丢失）；payload 通常是 JSON 结束原因。 */
+	onClose?(reason: unknown): void;
+	/** 连接断开导致流丢失（不是程序结束）。 */
+	onLost?(reason: string): void;
+}
+
+export interface HcAttachStream {
+	readonly channel: number;
+	/** 发 CLOSE 帧释放 core 侧流；不会回调 onClose。 */
+	close(): void;
 }
 
 /** `doc.get`：文档值（从未写过为 null）与乐观锁版本号。 */
@@ -137,10 +214,14 @@ export interface HcClient {
 	send(params: HcSendParams): Promise<HcSendResult>;
 	wait(params: HcWaitParams): Promise<HcWaitResult>;
 	get(terminal: string): Promise<HcTerminal>;
-	list(): Promise<HcTerminal[]>;
+	list(params?: HcListParams): Promise<HcTerminal[]>;
+	read(params: HcReadParams): Promise<HcReadResult>;
 	label(params: HcLabelParams): Promise<HcTerminal>;
 	keys(params: HcKeysParams): Promise<unknown>;
 	kill(terminal: string): Promise<HcTerminal>;
+	rm(terminal: string): Promise<unknown>;
+	/** 在 framed 连接上开观察流；旧 core 或非 framed 连接会抛错。 */
+	attach?(params: HcAttachParams, handlers: HcAttachHandlers): Promise<HcAttachStream>;
 	/** 读一个 core 级 JSON 文档。 */
 	docGet(name: string): Promise<HcDocGetResult>;
 	/** 带版本号覆盖写文档（`null` 删除值但保留版本）；版本不符抛 `conflict`。 */
@@ -232,6 +313,12 @@ interface SubscriptionState {
 	closed: boolean;
 }
 
+interface AttachState {
+	handlers: HcAttachHandlers;
+	channel: number | null;
+	closed: boolean;
+}
+
 function rpcError(message: RpcMessage): HcError {
 	const kind = message.error?.data?.kind ?? "error";
 	return new HcError(kind, message.error?.message ?? kind);
@@ -268,6 +355,9 @@ class HcConnection {
 	private readonly pendingSubscriptions = new Map<number, SubscriptionState>();
 	private readonly subscriptions = new Set<SubscriptionState>();
 	private readonly channels = new Map<number, SubscriptionState>();
+	/** 等 `terminal.attach` 回复的 attach 流：同样要在交付 DATA 帧前登记 channel。 */
+	private readonly pendingAttachments = new Map<number, AttachState>();
+	private readonly attachStreams = new Map<number, AttachState>();
 
 	private readonly socketPath: string;
 	private readonly requestTimeoutMs: number;
@@ -303,6 +393,28 @@ class HcConnection {
 		return {
 			channel: subscription.channel!,
 			close: () => this.closeSubscription(subscription),
+		};
+	}
+
+	async attach(params: HcAttachParams, handlers: HcAttachHandlers): Promise<HcAttachStream> {
+		await this.ready();
+		if (!this.framedSupported) {
+			throw new HcError("needs_framed", "terminal.attach needs a framed connection");
+		}
+
+		const id = this.nextId++;
+		const state: AttachState = { handlers, channel: null, closed: false };
+		this.pendingAttachments.set(id, state);
+		let result: HcAttachResult;
+		try {
+			result = (await this.callWithId(id, "terminal.attach", params)) as HcAttachResult;
+		} catch (error) {
+			this.pendingAttachments.delete(id);
+			throw error;
+		}
+		return {
+			channel: state.channel ?? result.channel,
+			close: () => this.closeAttach(state),
 		};
 	}
 
@@ -399,12 +511,20 @@ class HcConnection {
 		}
 		this.pending.clear();
 		this.pendingSubscriptions.clear();
+		this.pendingAttachments.clear();
 
 		for (const subscription of this.subscriptions) {
 			if (!subscription.closed) subscription.onMessage({ kind: "lost", reason: error.message });
 		}
 		this.subscriptions.clear();
 		this.channels.clear();
+		for (const stream of this.attachStreams.values()) {
+			const wasOpen = !stream.closed;
+			stream.closed = true;
+			stream.channel = null;
+			if (wasOpen) stream.handlers.onLost?.(error.message);
+		}
+		this.attachStreams.clear();
 
 		socket?.removeAllListeners();
 		socket?.destroy();
@@ -495,27 +615,79 @@ class HcConnection {
 		}
 
 		const subscription = this.channels.get(channel);
-		if (!subscription) return;
-		// 事件流按字节计 credit；heartbeat 也要还，否则长命订阅会被 core 暂停。
-		this.writeFrame(channel, FRAME_CREDIT, creditPayload(payload.length));
+		if (subscription) {
+			// 事件流按字节计 credit；heartbeat 也要还，否则长命订阅会被 core 暂停。
+			this.writeFrame(channel, FRAME_CREDIT, creditPayload(payload.length));
 
+			if (kind === FRAME_CLOSE) {
+				this.channels.delete(channel);
+				subscription.channel = null;
+				if (!subscription.closed) {
+					subscription.onMessage({ kind: "lost", reason: payload.toString("utf8") || "closed by core" });
+				}
+				return;
+			}
+			if (kind !== FRAME_DATA) return;
+
+			for (const line of payload.toString("utf8").split("\n")) {
+				if (line.trim()) this.deliver(subscription, line);
+			}
+			return;
+		}
+
+		const stream = this.attachStreams.get(channel);
+		if (!stream) return;
 		if (kind === FRAME_CLOSE) {
-			this.channels.delete(channel);
-			subscription.channel = null;
-			if (!subscription.closed) {
-				subscription.onMessage({ kind: "lost", reason: payload.toString("utf8") || "closed by core" });
+			this.attachStreams.delete(channel);
+			stream.channel = null;
+			if (!stream.closed) {
+				stream.closed = true;
+				stream.handlers.onClose?.(parseCloseReason(payload));
 			}
 			return;
 		}
 		if (kind !== FRAME_DATA) return;
 
-		for (const line of payload.toString("utf8").split("\n")) {
-			if (line.trim()) this.deliver(subscription, line);
+		// 与 core 的字节额度约定一致：先交付给消费方（环形缓冲同步拷贝），再回 CREDIT。
+		// 消费方回调的异常不能打断连接上的其他通道。
+		try {
+			stream.handlers.onData(payload);
+		} catch {
+			// 忽略单个流的消费异常；环与后续帧仍保持协议一致
+		} finally {
+			this.writeFrame(channel, FRAME_CREDIT, creditPayload(payload.length));
 		}
+	}
+
+	/** `terminal.attach` 的回复同样要先登记 channel，后续 DATA 帧才有着落。 */
+	private handleAttachReply(id: number, message: RpcMessage): boolean {
+		const state = this.pendingAttachments.get(id);
+		if (!state) return false;
+		this.pendingAttachments.delete(id);
+		const pending = this.pending.get(id);
+		if (pending) {
+			this.pending.delete(id);
+			clearTimeout(pending.timer);
+			this.unrefSocketIfIdle();
+		}
+		if (message.error) {
+			pending?.reject(rpcError(message));
+			return true;
+		}
+		const result = message.result as HcAttachResult | undefined;
+		if (typeof result?.channel !== "number") {
+			pending?.reject(new HcError("protocol", "hc terminal.attach returned no channel"));
+			return true;
+		}
+		state.channel = result.channel;
+		this.attachStreams.set(result.channel, state);
+		pending?.resolve(result);
+		return true;
 	}
 
 	/** `events.subscribe` 的回复要先登记 channel，再交付快照，最后才 resolve 调用。 */
 	private handleReply(id: number, message: RpcMessage): void {
+		if (this.handleAttachReply(id, message)) return;
 		const subscription = this.pendingSubscriptions.get(id);
 		if (subscription) {
 			this.pendingSubscriptions.delete(id);
@@ -598,6 +770,16 @@ class HcConnection {
 		this.writeFrame(channel, FRAME_CLOSE, Buffer.alloc(0));
 	}
 
+	private closeAttach(state: AttachState): void {
+		if (state.closed) return;
+		state.closed = true;
+		const channel = state.channel;
+		state.channel = null;
+		if (channel === null) return;
+		this.attachStreams.delete(channel);
+		this.writeFrame(channel, FRAME_CLOSE, Buffer.alloc(0));
+	}
+
 	private callWithId(id: number, method: string, params: unknown): Promise<unknown> {
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
@@ -658,6 +840,17 @@ function creditPayload(bytes: number): Buffer {
 	return payload;
 }
 
+/** CLOSE 帧的 payload：core 发的是 JSON（如 `{"reason":"exited",...}`）；空或非 JSON 时原样交给调用方。 */
+function parseCloseReason(payload: Buffer): unknown {
+	const text = payload.toString("utf8").trim();
+	if (!text) return undefined;
+	try {
+		return JSON.parse(text);
+	} catch {
+		return text;
+	}
+}
+
 export function createHcClient(socketPath: string): HcClient {
 	const connection = new HcConnection(socketPath);
 	const rpc = (method: string, params: unknown): Promise<unknown> => connection.call(method, params);
@@ -674,9 +867,12 @@ export function createHcClient(socketPath: string): HcClient {
 		async get(terminal) {
 			return (await rpc("terminal.get", { terminal })) as HcTerminal;
 		},
-		async list() {
-			const result = (await rpc("terminal.list", {})) as { terminals?: HcTerminal[] };
+		async list(params) {
+			const result = (await rpc("terminal.list", params ?? {})) as { terminals?: HcTerminal[] };
 			return result.terminals ?? [];
+		},
+		async read(params) {
+			return (await rpc("terminal.read", params)) as HcReadResult;
 		},
 		async label(params) {
 			return (await rpc("terminal.label", params)) as HcTerminal;
@@ -686,6 +882,12 @@ export function createHcClient(socketPath: string): HcClient {
 		},
 		async kill(terminal) {
 			return (await rpc("terminal.kill", { terminal })) as HcTerminal;
+		},
+		async rm(terminal) {
+			return rpc("terminal.rm", { terminal });
+		},
+		async attach(params, handlers) {
+			return connection.attach(params, handlers);
 		},
 		async docGet(name) {
 			return (await rpc("doc.get", { name })) as HcDocGetResult;

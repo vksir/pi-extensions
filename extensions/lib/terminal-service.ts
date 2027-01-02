@@ -1,0 +1,576 @@
+/**
+ * pi-herdr-terminal 的服务层：把工具动作映射到 hc 终端 API + 输出代理（broker）。
+ *
+ * 范围规则：
+ * - 所有读写关目标都必须属于当前 owner（`pi.term.owner` label）且不是 pi 自己；
+ * - agent 开终端有上限（默认 8），`open` 写 owner/opener 与 herdr 继承 label；
+ * - `read` 严格增量（broker 的环 + 每 owner 游标），`capture` 是显式屏幕/历史快照、不动游标；
+ * - `send` / `keys` 写前记下游标，结果只含写前游标之后的输出；等待用 broker 的 waitFor；
+ * - `close` kill + rm + 停跟踪；`quit` 时只杀扩展创建的子终端，adopted 外部终端只摘 label。
+ */
+
+import { resolve as resolvePath } from "node:path";
+import {
+	piHerdrTerminalPrompt,
+	type TerminalListRowView,
+	type TerminalPromptView,
+	type TerminalWaitArg,
+} from "../prompt/pi-herdr-terminal.ts";
+import { HcError, type HcClient, type HcRunResult, type HcTerminal } from "./hc.ts";
+import type { TerminalBroker, TerminalTrack } from "./terminal/broker.ts";
+import { MAX_TIMEOUT_S, type TerminalWait, type Waited, waitFor } from "./terminal/output-wait.ts";
+import { plainText } from "./terminal/plain-text.ts";
+
+/** 会话归属 label。 */
+export const TERMINAL_OWNER_LABEL = "pi.term.owner";
+/** 谁打开的：agent / person。 */
+export const TERMINAL_OPENER_LABEL = "pi.term.opener";
+/** agent 终端默认上限。 */
+export const DEFAULT_MAX_AGENT_TERMINALS = 8;
+/** read 结果最多带多少字符（与 Pi Roam 的 TOOL_OUTPUT_CHARS 一致）。 */
+export const TOOL_OUTPUT_CHARS = 16 * 1024;
+/** capture 允许的最大 scrollback 行数。 */
+export const MAX_SCROLLBACK_LINES = 2000;
+/** 终端名规则（hc 同款）。 */
+const TERMINAL_NAME_RE = /^[a-z0-9._-]{1,32}$/;
+
+const prompt = piHerdrTerminalPrompt;
+
+/** 工具层面的可读错误；扩展把它拼上 `ERROR_PREFIX` 交给模型。 */
+export class TerminalError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "TerminalError";
+	}
+}
+
+export interface TerminalServiceOptions {
+	broker: TerminalBroker;
+	selfAddress: string;
+	maxTerminals?: number;
+	showInHerdr?: boolean;
+}
+
+export interface TerminalWindowInfo extends TerminalPromptView {
+	terminal: string;
+}
+
+export interface TerminalReadResult extends TerminalWindowInfo {
+	output: string;
+	screen: boolean;
+	skipped: number;
+	waited?: Waited;
+	gap?: true;
+	screenOnly?: string;
+}
+
+export interface TerminalCaptureResult extends TerminalWindowInfo {
+	output: string;
+	complete: boolean;
+	how: string;
+	why?: string;
+}
+
+export interface TerminalListRow extends TerminalWindowInfo, TerminalListRowView {
+	opener: "agent" | "person";
+	cwd: string;
+}
+
+export interface WaitArgs {
+	wait?: TerminalWaitArg;
+	match?: string;
+	ignoreCase?: boolean;
+	timeout?: number;
+}
+
+export interface TerminalOpenParams extends WaitArgs {
+	name?: string;
+	cwd?: string;
+	command?: string;
+}
+
+export interface TerminalSendParams extends WaitArgs {
+	terminal: string;
+	text: string;
+}
+
+export interface TerminalKeysParams extends WaitArgs {
+	terminal: string;
+	keys: string[];
+}
+
+export interface TerminalReadParams extends WaitArgs {
+	terminal: string;
+}
+
+export interface TerminalCaptureParams {
+	terminal: string;
+	scrollback?: number;
+}
+
+export interface TerminalCloseParams {
+	terminal: string;
+}
+
+/** 从会话 id 推导 6 位根 id（与 pi-herdr-agent 的 rootIdOf 同算法）。 */
+export function rootIdOf(sessionId: string): string {
+	return sessionId.replace(/[^A-Za-z0-9]/g, "").slice(-6).toLowerCase();
+}
+
+/** 当前进程的终端 owner id：子 agent 取 PI_AGENT_ROOT，根进程取会话 id 短码。 */
+export function resolveOwnerId(sessionId: string, env: NodeJS.ProcessEnv = process.env): string {
+	return env.PI_AGENT_ROOT?.trim() || rootIdOf(sessionId);
+}
+
+/** 把工具参数里的 wait/match/ignoreCase/timeout 变成 TerminalWait；非法正则立即抛 TerminalError。 */
+export function buildWait(
+	args: WaitArgs,
+	fallback: { until: "quiet" | "none"; timeoutS: number },
+): TerminalWait | undefined {
+	const rawTimeout = typeof args.timeout === "number" && Number.isFinite(args.timeout) ? args.timeout : fallback.timeoutS;
+	const timeoutS = Math.min(Math.max(rawTimeout, 0), MAX_TIMEOUT_S);
+	const timeoutMs = Math.round(timeoutS * 1000);
+	if (args.match !== undefined) {
+		const inline = args.match.startsWith("(?i)");
+		const pattern = inline ? args.match.slice(4) : args.match;
+		if (pattern === "") throw new TerminalError(prompt.errors.invalidPattern());
+		try {
+			new RegExp(pattern, inline || args.ignoreCase === true ? "mi" : "m");
+		} catch {
+			throw new TerminalError(prompt.errors.invalidPattern());
+		}
+		return { until: "match", pattern, ignoreCase: inline || args.ignoreCase === true, timeoutMs };
+	}
+	const until = args.wait ?? fallback.until;
+	if (until === "none") return undefined;
+	if (until === "exit") return { until: "exit", timeoutMs };
+	return { until: "quiet", timeoutMs };
+}
+
+export class TerminalService {
+	readonly broker: TerminalBroker;
+	readonly hc: HcClient;
+	readonly selfAddress: string;
+	readonly maxTerminals: number;
+	readonly showInHerdr: boolean;
+
+	constructor(options: TerminalServiceOptions) {
+		this.broker = options.broker;
+		this.hc = options.broker.hc;
+		this.selfAddress = options.selfAddress;
+		this.maxTerminals = options.maxTerminals ?? DEFAULT_MAX_AGENT_TERMINALS;
+		this.showInHerdr = options.showInHerdr ?? true;
+	}
+
+	// ─── 查询 ───
+
+	/** 本 owner 的全部终端（含已结束）。 */
+	async list(owner: string): Promise<TerminalListRow[]> {
+		let terminals: HcTerminal[];
+		try {
+			terminals = await this.hc.list({ labels: { [TERMINAL_OWNER_LABEL]: owner }, all: true });
+		} catch (error) {
+			throw this.mapHcError(error);
+		}
+		return terminals
+			.filter((t) => t.labels[TERMINAL_OWNER_LABEL] === owner)
+			.map((t) => ({
+				...windowInfo(t),
+				opener: t.labels[TERMINAL_OPENER_LABEL] === "person" ? ("person" as const) : ("agent" as const),
+				cwd: t.cwd,
+			}));
+	}
+
+	// ─── 工具动作 ───
+
+	async open(owner: string, cwd: string, params: TerminalOpenParams, signal?: AbortSignal): Promise<TerminalReadResult> {
+		const waitSpec = buildWait(params, { until: "quiet", timeoutS: 10 });
+		if (params.name !== undefined && !TERMINAL_NAME_RE.test(params.name)) {
+			throw new TerminalError(prompt.errors.invalidName(params.name));
+		}
+		let resolvedCwd = cwd;
+		if (params.cwd !== undefined && params.cwd !== "") {
+			if (params.cwd.startsWith("~")) throw new TerminalError(prompt.errors.cwdHome());
+			resolvedCwd = resolvePath(cwd, params.cwd);
+		}
+		const live = await this.list(owner);
+		const agentRunning = live.filter((row) => row.running && row.opener === "agent").length;
+		if (agentRunning >= this.maxTerminals) throw new TerminalError(prompt.errors.tooMany(this.maxTerminals));
+
+		const labels: Record<string, string> = {
+			[TERMINAL_OWNER_LABEL]: owner,
+			[TERMINAL_OPENER_LABEL]: "agent",
+			...(await this.inheritedHerdrLabels()),
+		};
+		let launched: HcRunResult;
+		try {
+			launched = await this.hc.run({
+				argv: [],
+				cwd: resolvedCwd,
+				name: params.name,
+				parent: this.selfAddress,
+				labels,
+				no_notify: true,
+				keep: true,
+			});
+		} catch (error) {
+			if (error instanceof HcError && error.kind === "name_taken" && params.name) {
+				throw new TerminalError(prompt.errors.nameTaken(params.name));
+			}
+			throw this.mapHcError(error);
+		}
+		const terminal: HcTerminal = launched;
+		const track = await this.broker.ensureTracked(terminal, { owner, discardPaint: false });
+		// 等首帧 paint 沉淀完再打命令，保证环里顺序是「首帧基线 + 命令输出」。
+		await this.broker.ready(track, 500);
+		if (params.command !== undefined && params.command !== "") {
+			try {
+				await this.hc.send({ terminal: terminal.address, text: params.command });
+			} catch (error) {
+				try {
+					await this.hc.kill(terminal.address);
+				} catch {
+					// 清理尽力而为
+				}
+				this.broker.untrack(terminal.address);
+				throw this.mapHcError(error, terminal.address);
+			}
+		}
+		return this.readFrom(owner, terminal, track, 0, waitSpec, signal);
+	}
+
+	async send(owner: string, params: TerminalSendParams, signal?: AbortSignal): Promise<TerminalReadResult> {
+		const waitSpec = buildWait(params, { until: "quiet", timeoutS: 5 });
+		if (typeof params.text !== "string") throw new TerminalError(prompt.errors.textRequired());
+		const target = await this.resolveTarget(owner, params.terminal);
+		const track = await this.ensureTracked(owner, target, 2000);
+		const from = this.broker.cursor(owner, target.address);
+		try {
+			await this.hc.send({ terminal: target.address, text: params.text });
+		} catch (error) {
+			throw this.mapHcError(error, target.address);
+		}
+		return this.readFrom(owner, target, track, from, waitSpec, signal);
+	}
+
+	async keys(owner: string, params: TerminalKeysParams, signal?: AbortSignal): Promise<TerminalReadResult> {
+		const waitSpec = buildWait(params, { until: "quiet", timeoutS: 5 });
+		if (!Array.isArray(params.keys) || params.keys.length === 0) {
+			throw new TerminalError(prompt.errors.keysRequired());
+		}
+		const target = await this.resolveTarget(owner, params.terminal);
+		const track = await this.ensureTracked(owner, target, 2000);
+		const from = this.broker.cursor(owner, target.address);
+		try {
+			await this.hc.keys({ terminal: target.address, keys: params.keys });
+		} catch (error) {
+			throw this.mapHcError(error, target.address);
+		}
+		return this.readFrom(owner, target, track, from, waitSpec, signal);
+	}
+
+	async read(owner: string, params: TerminalReadParams, signal?: AbortSignal): Promise<TerminalReadResult> {
+		const waitSpec = buildWait(params, { until: "none", timeoutS: 10 });
+		const target = await this.resolveTarget(owner, params.terminal);
+		const track = await this.ensureTracked(owner, target, 500);
+		const from = this.broker.cursor(owner, target.address);
+		return this.readFrom(owner, target, track, from, waitSpec, signal);
+	}
+
+	async capture(owner: string, params: TerminalCaptureParams): Promise<TerminalCaptureResult> {
+		const target = await this.resolveTarget(owner, params.terminal);
+		const scrollback = clampInt(params.scrollback ?? 0, 0, MAX_SCROLLBACK_LINES);
+		let read;
+		try {
+			read = await this.hc.read({ terminal: target.address, lines: scrollback });
+		} catch (error) {
+			throw this.mapHcError(error, target.address);
+		}
+		const fresh = await this.refresh(target.address, target);
+		return {
+			...windowInfo(fresh),
+			output: read.text,
+			complete: read.complete,
+			how: read.how,
+			...(read.why ? { why: read.why } : {}),
+		};
+	}
+
+	async close(owner: string, params: TerminalCloseParams): Promise<{ terminal: string }> {
+		const target = await this.resolveTarget(owner, params.terminal);
+		const address = target.address;
+		try {
+			if (target.state === "live") await this.hc.kill(address);
+		} catch (error) {
+			if (!(error instanceof HcError && error.kind === "not_found")) throw this.mapHcError(error, address);
+		}
+		try {
+			await this.hc.rm(address);
+		} catch (error) {
+			if (!(error instanceof HcError && (error.kind === "not_found" || error.kind === "live"))) {
+				throw this.mapHcError(error, address);
+			}
+		}
+		this.broker.untrack(address);
+		this.broker.clearMarkersForTerminal(address);
+		return { terminal: address };
+	}
+
+	// ─── 人类命令用 ───
+
+	/** 解析并校验本会话的终端（人工命令用）。 */
+	async resolveTerminal(owner: string, rawTarget: unknown): Promise<HcTerminal> {
+		return this.resolveTarget(owner, rawTarget);
+	}
+
+	/** `/terminal adopt`：把已有 hc 终端纳入当前会话（opener=person）。 */
+	async adopt(owner: string, rawTarget: string): Promise<HcTerminal> {
+		const targetName = this.requireTarget(rawTarget);
+		if (targetName === this.selfAddress) throw new TerminalError(prompt.errors.notAvailable(targetName));
+		let terminal: HcTerminal;
+		try {
+			terminal = await this.hc.get(targetName);
+		} catch (error) {
+			throw this.mapHcError(error, targetName);
+		}
+		const currentOwner = terminal.labels[TERMINAL_OWNER_LABEL];
+		if (currentOwner && currentOwner !== owner) {
+			throw new TerminalError(prompt.errors.noTerminal(targetName));
+		}
+		if (terminal.state !== "live") throw new TerminalError(prompt.errors.finished(terminal.address));
+		try {
+			return await this.hc.label({
+				terminal: terminal.address,
+				labels: { [TERMINAL_OWNER_LABEL]: owner, [TERMINAL_OPENER_LABEL]: "person" },
+			});
+		} catch (error) {
+			throw this.mapHcError(error, terminal.address);
+		}
+	}
+
+	/** `/terminal new`：由人打开一个本会话终端（opener=person，不占 agent 上限）。 */
+	async newPersonTerminal(owner: string, cwd: string): Promise<HcTerminal> {
+		const labels: Record<string, string> = {
+			[TERMINAL_OWNER_LABEL]: owner,
+			[TERMINAL_OPENER_LABEL]: "person",
+			...(await this.inheritedHerdrLabels()),
+		};
+		try {
+			return await this.hc.run({
+				argv: [],
+				cwd,
+				parent: this.selfAddress,
+				labels,
+				no_notify: true,
+				keep: true,
+			});
+		} catch (error) {
+			throw this.mapHcError(error);
+		}
+	}
+
+	/** 退出清理：只杀扩展创建的子终端；adopted 外部终端只摘 session label。 */
+	async cleanupOwner(owner: string, selfAddress: string = this.selfAddress): Promise<void> {
+		let terminals: HcTerminal[];
+		try {
+			terminals = await this.hc.list({ labels: { [TERMINAL_OWNER_LABEL]: owner }, all: true });
+		} catch {
+			return;
+		}
+		for (const terminal of terminals) {
+			if (terminal.labels[TERMINAL_OWNER_LABEL] !== owner) continue;
+			try {
+				if (terminal.parent === selfAddress) {
+					if (terminal.state === "live") await this.hc.kill(terminal.address).catch(() => undefined);
+					await this.hc.rm(terminal.address).catch(() => undefined);
+				} else {
+					await this.hc.label({
+						terminal: terminal.address,
+						labels: { [TERMINAL_OWNER_LABEL]: "", [TERMINAL_OPENER_LABEL]: "" },
+					});
+				}
+			} catch {
+				// 退出清理尽力而为
+			}
+			this.broker.untrack(terminal.address);
+			this.broker.clearMarkersForTerminal(terminal.address);
+		}
+	}
+
+	// ─── 内部 ───
+
+	private async readFrom(
+		owner: string,
+		terminal: HcTerminal,
+		track: TerminalTrack,
+		from: number,
+		waitSpec: TerminalWait | undefined,
+		signal?: AbortSignal,
+	): Promise<TerminalReadResult> {
+		let waited: Waited | undefined;
+		if (waitSpec) waited = await waitFor(track, from, waitSpec, signal);
+		const { bytes, skipped } = track.ring.since(from);
+		const next = track.ring.end;
+		this.broker.setCursor(owner, terminal.address, next);
+		this.broker.markRead(owner, terminal.address);
+		const plain = plainText(new TextDecoder().decode(bytes));
+		const cut = Math.max(0, plain.length - TOOL_OUTPUT_CHARS);
+		let output = plain.slice(cut);
+		let screen = false;
+		let screenOnly: string | undefined;
+		// 全屏程序读屏幕（Pi Roam 语义），但本次没有任何新字节时返回空结果，避免把同一屏
+		// 在连续 read 里重复塞回上下文。
+		if (bytes.length > 0 && !track.closed && !track.ended && track.alt.active) {
+			try {
+				const snap = await this.hc.read({ terminal: terminal.address, lines: 0 });
+				output = snap.text;
+				screen = true;
+			} catch (error) {
+				if (!(error instanceof HcError && (error.kind === "not_found" || error.kind === "finished"))) {
+					throw this.mapHcError(error, terminal.address);
+				}
+			}
+		}
+		const fresh = await this.refresh(terminal.address, terminal);
+		const result: TerminalReadResult = {
+			...windowInfo(fresh),
+			output,
+			screen,
+			skipped: skipped + cut,
+			...(waited !== undefined ? { waited } : {}),
+		};
+		if (track.gap) {
+			track.gap = false;
+			result.gap = true;
+		}
+		if (screenOnly !== undefined) result.screenOnly = screenOnly;
+		return result;
+	}
+
+	private async ensureTracked(owner: string, terminal: HcTerminal, readyMs: number): Promise<TerminalTrack> {
+		let track: TerminalTrack;
+		try {
+			track = await this.broker.ensureTracked(terminal, { owner });
+		} catch (error) {
+			throw this.mapHcError(error, terminal.address);
+		}
+		await this.broker.ready(track, readyMs);
+		return track;
+	}
+
+	private async resolveTarget(owner: string, rawTarget: unknown): Promise<HcTerminal> {
+		const target = this.requireTarget(rawTarget);
+		if (target === this.selfAddress) throw new TerminalError(prompt.errors.notAvailable(target));
+		let terminal: HcTerminal;
+		try {
+			terminal = await this.hc.get(target);
+		} catch (error) {
+			throw this.mapHcError(error, target);
+		}
+		if (terminal.labels[TERMINAL_OWNER_LABEL] !== owner) {
+			throw new TerminalError(prompt.errors.noTerminal(target));
+		}
+		if (terminal.address === this.selfAddress) throw new TerminalError(prompt.errors.notAvailable(target));
+		return terminal;
+	}
+
+	private requireTarget(rawTarget: unknown): string {
+		if (typeof rawTarget !== "string" || rawTarget.trim() === "") {
+			throw new TerminalError(prompt.errors.requiredTerminal());
+		}
+		return rawTarget.trim();
+	}
+
+	private async refresh(address: string, fallback: HcTerminal): Promise<HcTerminal> {
+		try {
+			return await this.hc.get(address);
+		} catch {
+			return fallback;
+		}
+	}
+
+	/** 给新终端的 herdr label：自己的 herdr.space/tab，缺失时沿 parent 链找最近祖先。 */
+	private async inheritedHerdrLabels(): Promise<Record<string, string>> {
+		if (!this.showInHerdr) return {};
+		let address: string | null = this.selfAddress;
+		for (let depth = 0; depth < 8 && address; depth++) {
+			let terminal: HcTerminal;
+			try {
+				terminal = await this.hc.get(address);
+			} catch {
+				return {};
+			}
+			const space = terminal.labels["herdr.space"];
+			const tab = terminal.labels["herdr.tab"];
+			if (space && tab) return { "herdr.space": space, "herdr.tab": tab };
+			address = terminal.parent;
+		}
+		return {};
+	}
+
+	private mapHcError(error: unknown, target?: string): unknown {
+		if (error instanceof TerminalError) return error;
+		if (error instanceof HcError) {
+			if (error.kind === "blocked") {
+				const kind = /blocked \(([^)]+)\)/.exec(error.message)?.[1];
+				return new TerminalError(prompt.errors.blocked(target ?? "", kind));
+			}
+			if (error.kind === "finished") return new TerminalError(prompt.errors.finished(target ?? ""));
+			if (error.kind === "not_found") return new TerminalError(prompt.errors.noTerminal(target ?? ""));
+			if (error.kind === "needs_framed" || error.kind === "unsupported") {
+				return new TerminalError(prompt.errors.attachUnsupported());
+			}
+			return new TerminalError(prompt.errors.herdr(error.message));
+		}
+		const message = error instanceof Error ? error.message : String(error);
+		return new TerminalError(prompt.errors.herdr(message));
+	}
+}
+
+function clampInt(value: number, min: number, max: number): number {
+	if (!Number.isFinite(value)) return min;
+	return Math.min(Math.max(Math.floor(value), min), max);
+}
+
+/** 是否是 shell 程序（根据终端启动 argv 判断；用于区分「shell 在提示符」与「直接跑的程序」）。 */
+function isShellTerminal(terminal: HcTerminal): boolean {
+	const first = terminal.argv[0] ?? "";
+	const name = first.replace(/\\/g, "/").split("/").pop()?.toLowerCase().replace(/\.exe$/, "") ?? "";
+	return ["sh", "bash", "zsh", "fish", "dash", "ksh", "pwsh", "powershell", "cmd", "nu"].includes(name);
+}
+
+/** hc 终端记录 → 工具结果用的窗口字段。 */
+export function windowInfo(terminal: HcTerminal): TerminalWindowInfo {
+	const running = terminal.state === "live";
+	const info: TerminalWindowInfo = {
+		terminal: terminal.address,
+		...(terminal.name ? { name: terminal.name } : {}),
+		running,
+		...(terminal.cwd ? { cwd: terminal.cwd } : {}),
+		...(terminal.status?.state ? { status: terminal.status.state } : {}),
+		...(terminal.status?.kind ? { statusKind: terminal.status.kind } : {}),
+	};
+	if (running) {
+		const foreground = terminal.foreground;
+		const shell = isShellTerminal(terminal);
+		if (foreground) {
+			const sameProcess = terminal.pid == null || foreground.pid === terminal.pid;
+			if (!sameProcess) {
+				info.foreground = foreground.name;
+			} else if (!shell) {
+				// 直接启动的程序（不是 shell）：foreground 就是终端程序本身
+				info.foreground = foreground.name;
+			} else if (process.platform !== "win32") {
+				// Unix：shell 自己是前台进程时就是在提示符
+			} else {
+				// Windows：hc 有时只能报回 shell 本身，无法判断前面是否还有子程序（Pi Roam 同样标 unknown）
+				info.foregroundUnknown = true;
+			}
+		} else {
+			info.foregroundUnknown = true;
+		}
+	} else if (typeof terminal.exit_code === "number") {
+		info.exitCode = terminal.exit_code;
+	}
+	return info;
+}

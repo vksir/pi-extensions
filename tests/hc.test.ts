@@ -433,3 +433,143 @@ test("closing the client notifies subscribers and the next call reconnects", asy
 		await core.stop();
 	}
 });
+
+// ─── framed attach 流 ───
+
+test("terminal.attach registers on its channel, credits DATA, parses CLOSE, and closes cleanly", async () => {
+	const core = new FakeCore(true);
+	const attachChannel = 9;
+	let attachCall: Call | undefined;
+	core.onCall = (call) => {
+		if (call.method === "terminal.attach") {
+			attachCall = call;
+			call.reply({
+				channel: attachChannel,
+				terminal: terminal("t1"),
+				resize_notifications: false,
+				automatic_input: true,
+			});
+			// 回复帧之后紧跟 DATA 帧（同一批写出）：channel 必须在交付 DATA 前登记。
+			call.pushRaw(encodeFrame(attachChannel, FRAME_DATA, Buffer.from("hello")));
+			return;
+		}
+		call.reply({});
+	};
+	await core.start();
+	const hc = createHcClient(core.path);
+	const data: string[] = [];
+	let closed: unknown;
+	let lost: string | undefined;
+	try {
+		const stream = await hc.attach!(
+			{ terminal: "t1", cols: 80, rows: 24, observe: true, history: 0 },
+			{
+				onData: (payload) => data.push(payload.toString("utf8")),
+				onClose: (reason) => {
+					closed = reason;
+				},
+				onLost: (reason) => {
+					lost = reason;
+				},
+			},
+		);
+		assert.equal(stream.channel, attachChannel);
+		await waitFor("attach DATA", () => data.length === 1);
+		assert.deepEqual(data, ["hello"]);
+		await waitFor("CREDIT frame", () =>
+			core.frames.some((frame) => frame.channel === attachChannel && frame.kind === FRAME_CREDIT),
+		);
+		const credit = core.frames.find((frame) => frame.channel === attachChannel && frame.kind === FRAME_CREDIT)!;
+		assert.equal(credit.payload.readUInt32LE(0), 5);
+
+		attachCall!.pushRaw(
+			encodeFrame(attachChannel, FRAME_CLOSE, Buffer.from(JSON.stringify({ reason: "exited", exit_code: 0 }))),
+		);
+		await waitFor("CLOSE", () => closed !== undefined);
+		assert.deepEqual(closed, { reason: "exited", exit_code: 0 });
+		assert.equal(lost, undefined);
+	} finally {
+		hc.close?.();
+		await core.stop();
+	}
+});
+
+test("an attach stream close frame goes to the core and a dropped connection reports lost", async () => {
+	const core = new FakeCore(true);
+	const attachChannel = 11;
+	core.onCall = (call) => {
+		if (call.method === "terminal.attach") {
+			call.reply({ channel: attachChannel, terminal: terminal("t1") });
+			return;
+		}
+		call.reply({});
+	};
+	await core.start();
+	const hc = createHcClient(core.path);
+	let closed = false;
+	let lost: string | undefined;
+	try {
+		const stream = await hc.attach!(
+			{ terminal: "t1", cols: 80, rows: 24, observe: true },
+			{
+				onData: () => undefined,
+				onClose: () => {
+					closed = true;
+				},
+				onLost: (reason) => {
+					lost = reason;
+				},
+			},
+		);
+		stream.close();
+		await waitFor("client CLOSE frame", () =>
+			core.frames.some((frame) => frame.channel === attachChannel && frame.kind === FRAME_CLOSE),
+		);
+		assert.equal(closed, false, "client-initiated close must not call onClose");
+
+		const stream2 = await hc.attach!(
+			{ terminal: "t1", cols: 80, rows: 24, observe: true },
+			{
+				onData: () => undefined,
+				onLost: (reason) => {
+					lost = reason;
+				},
+			},
+		);
+		assert.equal(stream2.channel, attachChannel);
+		core.dropConnections();
+		await waitFor("lost notice", () => lost !== undefined);
+	} finally {
+		hc.close?.();
+		await core.stop();
+	}
+});
+
+test("terminal.read / rm / list filter params map to the core RPCs", async () => {
+	const core = new FakeCore(true);
+	core.terminals = [terminal("t1", { labels: { "pi.term.owner": "abc" } })];
+	core.onCall = (call) => {
+		if (call.method === "terminal.read") return call.reply({ text: "screen", complete: true, how: "screen" });
+		if (call.method === "terminal.list") return call.reply({ terminals: core.terminals });
+		call.reply({});
+	};
+	await core.start();
+	const hc = createHcClient(core.path);
+	try {
+		const read = await hc.read({ terminal: "t1", lines: 10 });
+		assert.deepEqual(read, { text: "screen", complete: true, how: "screen" });
+		await hc.list({ all: true, labels: { "pi.term.owner": "abc" } });
+		await hc.rm("t1");
+		assert.deepEqual(
+			core.calls.map((call) => ({ method: call.method, params: call.params })),
+			[
+				{ method: "terminal.read", params: { terminal: "t1", lines: 10 } },
+				{ method: "terminal.list", params: { all: true, labels: { "pi.term.owner": "abc" } } },
+				{ method: "terminal.rm", params: { terminal: "t1" } },
+			],
+		);
+	} finally {
+		hc.close?.();
+		await core.stop();
+	}
+});

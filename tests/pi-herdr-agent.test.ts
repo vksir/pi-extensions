@@ -331,6 +331,16 @@ class FakeHc implements HcClient {
 		return this.terminals;
 	}
 
+	async read(params: { terminal: string; lines?: number }) {
+		this.record("read", params);
+		return { text: "", complete: true, how: "screen" };
+	}
+
+	async rm(name: string) {
+		this.record("rm", { terminal: name });
+		return {};
+	}
+
 	async keys(params: { terminal: string; keys: string[] }) {
 		this.record("keys", params);
 		// 模拟优雅退出：终端自己消失。

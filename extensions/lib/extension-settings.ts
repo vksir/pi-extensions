@@ -107,6 +107,26 @@ export const EXTENSION_SETTING_SPECS: readonly ExtensionSettingSpec[] = [
 		],
 	},
 	{
+		key: "pi-herdr-terminal",
+		fields: [
+			{
+				key: "maxTerminals",
+				kind: "number",
+				label: "Max agent terminals",
+				defaultValue: 8,
+				integer: true,
+				min: 1,
+				max: 32,
+			},
+			{
+				key: "showInHerdr",
+				kind: "boolean",
+				label: "Show terminals in Herdr",
+				defaultValue: true,
+			},
+		],
+	},
+	{
 		key: "pi-notify",
 		fields: [
 			{

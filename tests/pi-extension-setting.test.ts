@@ -199,7 +199,7 @@ test("多行子菜单：逐行编辑 hidden 列表", async () => {
 	const fake = setup();
 	await run(fake);
 
-	for (let index = 0; index < 9; index += 1) fake.dialog!.handleInput("\x1b[B"); // pi-skill-visibility
+	for (let index = 0; index < 10; index += 1) fake.dialog!.handleInput("\x1b[B"); // pi-skill-visibility
 	fake.dialog!.handleInput("\r"); // 进入二级
 	fake.dialog!.handleInput("\x1b[B"); // Hidden skills
 	fake.dialog!.handleInput("\r");

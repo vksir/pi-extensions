@@ -28,6 +28,7 @@ node --test tests/*.test.ts
 | [pi-btw](extensions/pi-btw.ts) | 顺带分派：仅在 herdr / herdr app 环境注册 `/btw [消息]`，新开一个标签，fork 当前会话启动 pi，可把消息作为首条消息递交；本轮还在跑时先把 fork 源截到上一个完整轮次，避免新会话继承半截 turn（见 [ADR-0008](docs/adr/0008-btw-forks-at-turn-boundary.md)） |
 | [pi-bg](extensions/pi-bg.ts) | 后台运行：`bash_bg` / `codemode_bg` 立即返回，结束后把结果作为消息回发；普通任务 1 小时硬上限，`service: true` 常驻服务不设上限、不计入 working；前台 `bash` / `codemode` 超过等待预算（默认 3 分钟）自动转成后台任务；`bg_ops` 工具（list / show / kill）与 `/bg` 命令查看/终止，并与内置工具的启用状态联动 |
 | [pi-herdr-agent](extensions/pi-herdr-agent.ts) | 用 herdr-core（hc）的终端树跑子 agent：`agent` 拉起、`agent_ops` 管理（list / send / kill），消息进来一律交给 pi 插入当前轮（不吞、不排队）；回信由 agent 自己 `send`，扩展不代发；`/agent list` 显示 agent 树；仅 herdr app + hc 环境生效 |
+| [pi-herdr-terminal](extensions/pi-herdr-terminal.ts) | 用 herdr-core（hc）终端与用户共用交互式终端：`terminal` 工具（open / send / keys / read / capture / list / close，Pi Roam 同款增量读与 wait）；observer `terminal.attach` 维护 1 MiB 输出环 + 每 owner 游标，跨 `/reload` 保留，重连丢弃整屏不重读；`/terminal [list] | new | adopt <t> | show <t>`；仅 herdr app + hc 环境生效 |
 | [pi-progress](extensions/pi-progress.ts) | 长任务进展：`progress` 工具让模型用一句话报告当前阶段，显示在输入框上方的 widget（每条带 `HH:MM`，最新一条有 `▌` 强调条，当前轮次最多 5 条），整棵树从非 working 回到 working（新轮次开始）时清空；`/progress` 按轮次列出本会话全部记录（含历史轮次）；子代理照常注册 |
 | [pi-skill-visibility](extensions/pi-skill-visibility.ts) | 通过 settings.json 把指定 skill 从系统提示词的 skills 名录中隐藏；被隐藏的 skill 仍可用 `/skill:<名称>` 显式调用 |
 | [pi-windows-fix](extensions/pi-windows-fix.ts) | Windows 兼容修复：路径工具里的 `/tmp/...` 改到系统临时目录，bash 里的 `>nul` 改成 `>/dev/null` |
@@ -359,6 +360,52 @@ TUI 里这些消息以卡片显示（模型看到的仍是上面的 XML）：加
 
 ```bash
 node --test 'tests/pi-herdr-agent.test.ts'
+```
+
+### 终端（herdr-terminal）
+
+用 herdr-core（hc）的终端与用户共用交互式终端：模型通过 `terminal` 工具开 / 写 / 增量读 / 截屏 / 列 / 关终端，用户在 herdr-app 的同 tab 窗格里看并直接输入同一个终端。只在 herdr app + hc 环境（`HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET` 都在）注册。
+
+`terminal` 工具的 action：
+
+- `open { name?, cwd?, command?, wait?, match?, ignoreCase?, timeout? }`：新开一个 hc shell（默认 cwd 为当前工作目录），继承 pi 自己（或祖先）终端的 `herdr.space` / `herdr.tab` label 让它出现在 herdr-app 的 tab 里；有 `command` 时在 attach 流建立后打入。agent 同时运行中的终端上限默认 8。
+- `send { terminal, text, wait?, ... }`：hc `terminal.send`（粘贴文本 + Enter；会等人工草稿，`blocked` 拒绝且不暴露 `force`）。
+- `keys { terminal, keys, wait?, ... }`：hc `terminal.keys`（`enter` / `esc` / `tab` / `up` / `down` / `left` / `right` / `ctrl+c` / `alt+x` / `f5` / `a`…）。
+- `read { terminal, wait?, ... }`：**只读上次未读内容**。每个被跟踪终端有一条 framed `terminal.attach({observe:true})` 原始输出流，输出先进进程级 broker 的 `OutputRing`（1 MiB，绝对偏移）；每 owner 一个读游标，`read` 取 `ring.since(cursor)` 经 `plainText`（去 ANSI、CR 覆盖、退格、清行）后返回最后 16K 字符并推进游标。全屏程序（扫描 DECSET/DECRST 47/1047/1049）返回当前屏幕并标 `screen: true`，同样推进游标；无新字节时不返回屏幕，避免重复。
+- `capture { terminal, scrollback? }`：hc `terminal.read` 的屏幕 + 历史纯文本，**不动读游标**。
+- `list` / `close { terminal }`：列出本会话终端（含 person / 已结束）；关闭会 kill + rm 并释放流/环/游标。
+- 等待字段（open / send / keys / read 共用，Pi Roam 同款）：`wait: quiet | exit | none`、`match`（JS 多行正则，可 `(?i)`）、`ignoreCase`、`timeout`（≤120s，超时不是错误，`waited` 报结束原因）。
+
+共享与生命周期（非显然约束）：
+
+- 会话范围靠 `pi.term.owner` / `pi.term.opener` label：owner 是根会话 id 的 6 位短码（`pi-herdr-agent` 子 agent 继承 `PI_AGENT_ROOT`）；所有目标操作先校验 label 且拒绝操作 pi 自己。
+- observer attach **不传 `resize_notifications`**：herdr-core 只有在 `resize_notifications` / `size_control` 的 viewer 上才发 resize repaint，因此用户调 herdr-app 窗格尺寸不会把整屏重绘塞进增量流；每帧 DATA 回 CREDIT，避免 core 4 MiB 溢出 repaint。
+- 首次 attach 的首帧 paint 作为该 owner 的未读基线进入环，只会在第一次读出现一次。`/reload` 复用挂在 `globalThis` 上的 broker（流/环/游标都在）；attach 流断开重连、或进程重启遇到已读过的 adopted 终端（`~/.pi/agent/pi-herdr-terminal/read/<owner>/<terminal>.json` 标记）时走 discard-until-quiet：整屏 paint 全部丢弃，只接之后的新字节，结果标 `gap`（宁可丢少量重连输出，绝不重复已读内容）。
+- 退出（`quit`）时杀掉扩展创建的子终端（parent 是本终端）并删除记录；`/terminal adopt` 进来的外部终端只摘 `pi.term.*` label，不杀。`/new` `/resume` `/fork` 不杀旧终端，按 owner 隔离。
+- 已知限制：PowerShell 等行编辑器用光标定位重绘命令行时，`plainText`（与 Pi Roam 相同）会把重绘片段也返回；单次读的文本可能夹带重复片段，但跨读不会重复已返回内容。
+
+人工入口：`/terminal`（列出当前会话终端）、`/terminal new`（当前目录开一个人工终端，opener=person）、`/terminal adopt <t>`（把已有 hc 终端纳入会话）、`/terminal show <t>`（先 `herdr-app do pane.focus`，不在窗口则 `terminal.keep --place down`；herdr-app 不可用时提示 `hc attach <t>`）。
+
+`settings.json` 配置（改后 `/reload` 生效）：
+
+```json
+{
+	"extensionSetting": {
+		"pi-herdr-terminal": {
+			"maxTerminals": 8,
+			"showInHerdr": true
+		}
+	}
+}
+```
+
+- `maxTerminals`：每个会话同时活着的 agent 终端上限（1–32，默认 8）。
+- `showInHerdr`：默认 `true`；新终端继承 pi 的 `herdr.space`/`herdr.tab` label 以出现在 herdr-app 的 tab 里；设为 `false` 时 headless。
+
+回归测试：
+
+```bash
+node --test 'tests/pi-herdr-terminal.test.ts' 'tests/hc.test.ts'
 ```
 
 ### 通知配置
