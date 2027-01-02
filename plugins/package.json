@@ -1,0 +1,17 @@
+{
+	"name": "pi-roam-plugins",
+	"private": true,
+	"type": "module",
+	"chord": {
+		"plugins": [
+			"pi-cron",
+			"pi-fix",
+			"pi-notify",
+			"pi-skill",
+			"pi-title",
+			"pi-token-stats",
+			"pi-webui",
+			"pi-windows-fix"
+		]
+	}
+}

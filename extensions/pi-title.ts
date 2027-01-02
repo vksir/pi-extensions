@@ -2,7 +2,8 @@
  * Pi Title Extension
  *
  * 普通终端：在 Pi agent 运行时，为终端窗口标题添加旋转动画，
- * 指示 agent 正在活跃处理中。动画跟随任务级 `taskWorking`：本进程 run、有限 bg 任务、
+ * 指示 agent 正在活跃处理中（`extensionSetting.pi-title.titleAnimation` 可单独关闭，
+ * 默认开启）。动画跟随任务级 `taskWorking`：本进程 run、有限 bg 任务、
  * 待触发 cron、正在工作的子代理都会让它继续转；service / 未来 cron / idle 子代理不算。
  * 任务结束恢复原标题。
  *
@@ -117,6 +118,8 @@ const AUTO_NAME_MAX_TOKENS = 1024;
 interface PiTitleSettings {
 	/** 总开关；默认 true，显式 false 时不注册任何事件。 */
 	enabled?: boolean;
+	/** 普通终端里运行时在窗口标题播放旋转动画；默认 true，显式 false 时不注册动画事件。 */
+	titleAnimation?: boolean;
 	/** herdr app 里按首条消息自动命名 tab；默认关闭，必须显式设为 true。 */
 	autoName?: boolean;
 	/** 生成标题用的模型 `provider/id`；缺失或解析失败时用当前会话模型。 */
@@ -252,6 +255,9 @@ export default function (pi: ExtensionAPI) {
 		}
 		return;
 	}
+
+	// 标题动画开关默认开启；关掉后连事件都不注册，窗口标题完全交给 pi 自己。
+	if (readExtensionSettings<PiTitleSettings>(pi, SETTINGS_KEY).titleAnimation === false) return;
 
 	// 标题动画不跟踪子会话的 run；bg / cron / 子代理只通过来源快照进来。
 	const activity = createActivityView(pi, { trackRun: false });

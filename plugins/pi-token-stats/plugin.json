@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "vksir.token-stats",
+	"version": "0.2.0",
+	"title": "VK Token Stats",
+	"description": "Token usage statistics for Pi and Pi Roam, recorded in and read from the shared pi SQLite database.",
+	"icon": "monitoring",
+	"requires": ["pi.harness"]
+}

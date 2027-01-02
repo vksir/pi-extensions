@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "vksir.webui",
+	"version": "0.1.0",
+	"title": "VK WebUI",
+	"description": "Web UI tweaks for Pi Roam: remove recent folders in the location picker, show full paths on hover, and group rail sessions by folder.",
+	"icon": "view_agenda",
+	"requires": ["pi.coding", "pi.sessions", "pi.preferences"]
+}

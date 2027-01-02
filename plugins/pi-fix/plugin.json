@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "vksir.fix",
+	"version": "0.1.0",
+	"title": "Pi Fix",
+	"description": "Fork a session from any answer, and Up/Down history in the composer.",
+	"icon": "call_split",
+	"requires": ["pi.coding", "pi.harness", "pi.sessions", "pi.transcript"]
+}

@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "vksir.skill",
+	"version": "0.1.0",
+	"title": "VK Skill",
+	"description": "Skill switches for the agents' prompt: list the skills found where a session works, each with a switch that hides it from the prompt's list.",
+	"icon": "auto_awesome"
+}

@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "vksir.notify",
+	"version": "0.1.0",
+	"title": "VK Notify",
+	"description": "Browser notifications when a session's agent finishes its task, on whichever Pi page is open.",
+	"icon": "task_alt"
+}

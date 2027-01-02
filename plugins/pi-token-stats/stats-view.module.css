@@ -1,0 +1,346 @@
+/* The Token usage dashboard: semantic tokens only, responsive KPI grid, stacked chart with axes and legend,
+ * horizontally scrollable tables, and the rates section. Text stays on Elanor's typography tokens. */
+
+.page {
+	display: flex;
+	flex-direction: column;
+	min-inline-size: 0;
+	max-inline-size: 72rem;
+	margin-inline: auto;
+	padding-block: var(--semantic-dimension-space-padding-medium);
+}
+
+.header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.muted {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.panel {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+	padding: var(--semantic-dimension-space-padding-medium);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-surface);
+}
+
+.filterLabel {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	white-space: nowrap;
+}
+
+.group {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	margin: 0;
+	padding: 0;
+	min-inline-size: 0;
+	border: 0;
+}
+
+.divider {
+	inline-size: var(--semantic-dimension-border-width-default);
+	block-size: var(--semantic-dimension-size-small);
+	background: var(--semantic-color-border-secondary);
+}
+
+.dateField {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.dateLabel {
+	white-space: nowrap;
+}
+
+.dateInput,
+.textInput {
+	block-size: var(--semantic-dimension-size-medium);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-canvas);
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	font-variant-numeric: tabular-nums;
+}
+
+.textInput {
+	min-inline-size: 10rem;
+}
+
+.dateInput:focus-visible,
+.textInput:focus-visible {
+	border-color: var(--semantic-color-focus-ring);
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+.kpis {
+	display: grid;
+	grid-template-columns: repeat(5, minmax(0, 1fr));
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+@media (max-width: 70rem) {
+	.kpis {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+}
+
+@media (max-width: 44rem) {
+	.kpis {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.page {
+		padding-block: var(--semantic-dimension-space-padding-small);
+	}
+
+	.panel {
+		padding: var(--semantic-dimension-space-padding-small);
+	}
+}
+
+@media (max-width: 28rem) {
+	.kpis {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+.chart {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	grid-template-rows: auto auto auto auto;
+	column-gap: var(--semantic-dimension-space-gap-x-small);
+	row-gap: var(--semantic-dimension-space-gap-xx-small);
+	min-inline-size: 0;
+}
+
+.yAxis {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	block-size: 12rem;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
+	text-align: end;
+	white-space: nowrap;
+}
+
+.yTick {
+	line-height: 1;
+	transform: translateY(-50%);
+}
+
+.yTick:last-child {
+	transform: translateY(50%);
+}
+
+.plot {
+	position: relative;
+	block-size: 12rem;
+	min-inline-size: 0;
+	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-inline-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+.gridLine {
+	position: absolute;
+	inset-inline: 0;
+	block-size: 0;
+	border-block-start: var(--semantic-dimension-border-width-default) dashed var(--semantic-color-border-secondary);
+	pointer-events: none;
+}
+
+.barRow {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: flex-end;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding-inline: var(--semantic-dimension-space-padding-xx-small);
+}
+
+.barColumn {
+	display: flex;
+	flex: 1 1 0;
+	align-items: flex-end;
+	justify-content: center;
+	min-inline-size: 0;
+	block-size: 100%;
+}
+
+.barStack {
+	display: flex;
+	flex-direction: column-reverse;
+	inline-size: min(70%, 2.25rem);
+	min-block-size: 2px;
+	overflow: hidden;
+	border-start-start-radius: var(--semantic-dimension-radius-small);
+	border-start-end-radius: var(--semantic-dimension-radius-small);
+}
+
+.segment {
+	display: block;
+	flex: none;
+	inline-size: 100%;
+	min-block-size: 1px;
+}
+
+.seg_input {
+	background: var(--semantic-color-background-fill-data-viz-200);
+}
+
+.seg_cacheRead {
+	background: var(--semantic-color-background-fill-data-viz-100);
+}
+
+.seg_cacheWrite {
+	background: var(--semantic-color-background-fill-data-viz-400);
+}
+
+.seg_output {
+	background: var(--semantic-color-background-fill-data-viz-700);
+}
+
+.xAxis {
+	grid-column: 2;
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding-inline: var(--semantic-dimension-space-padding-xx-small);
+	min-inline-size: 0;
+}
+
+.xLabel {
+	flex: 1 1 0;
+	min-inline-size: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
+	text-align: center;
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+.legend {
+	grid-column: 1 / -1;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.legendItem {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	white-space: nowrap;
+}
+
+.swatch {
+	display: inline-block;
+	inline-size: 0.65rem;
+	block-size: 0.65rem;
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+.tableWrap {
+	overflow-x: auto;
+	min-inline-size: 0;
+	-webkit-overflow-scrolling: touch;
+}
+
+.table {
+	inline-size: 100%;
+	min-inline-size: 46rem;
+	border-collapse: collapse;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.rateTable {
+	min-inline-size: 26rem;
+}
+
+.table th,
+.table td {
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	text-align: start;
+	white-space: nowrap;
+}
+
+.table th {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-weight: 600;
+}
+
+.table tfoot td {
+	font-weight: 600;
+	border-block-end: 0;
+}
+
+.num {
+	text-align: end;
+	font-variant-numeric: tabular-nums;
+}
+
+.table th.num {
+	text-align: end;
+}
+
+.modelCell {
+	max-inline-size: 22rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.share {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 5.5rem;
+}
+
+.shareTrack {
+	display: inline-block;
+	inline-size: 4rem;
+	block-size: 0.35rem;
+	overflow: hidden;
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-background-fill-ghost-neutral);
+}
+
+.shareFill {
+	display: block;
+	block-size: 100%;
+	background: var(--semantic-color-background-fill-data-viz-200);
+}
+
+.shareValue {
+	font-variant-numeric: tabular-nums;
+	min-inline-size: 3rem;
+	text-align: end;
+}

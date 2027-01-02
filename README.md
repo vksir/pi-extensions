@@ -1,6 +1,6 @@
 # Pi Extensions
 
-我的 [Pi 编码助手](https://pi.dev) 扩展集合。
+我的 [Pi 编码助手](https://pi.dev) 扩展集合，以及同一批能力在 [Pi Roam](https://pi.dev) 上的插件（`plugins/`）。
 
 ## 兼容性
 
@@ -21,7 +21,7 @@ node --test tests/*.test.ts
 |------|------|
 | [pi-balance](extensions/pi-balance.ts) | 查询 AI 模型提供商余额/额度（支持 DeepSeek、Moonshot、OpenRouter、OpenAI Codex、OpenCode Go、智谱 GLM）；`/balance` 列支持的 Provider，`/balance all` 查全部，`/balance <provider>` 查单个 |
 | [pi-notify](extensions/pi-notify.ts) | 任务完成后发送桌面通知（支持 iTerm2、Kitty、Ghostty、WezTerm、Windows Terminal）；需 Pi ≥ 1.3.0 |
-| [pi-title](extensions/pi-title.ts) | Agent 运行时在窗口标题显示旋转动画（有限 bg、待触发 cron、working 子代理也算），结束后恢复原标题；herdr 环境（两代）不修改窗口标题，`/name` 更名与会话启动（resume / `/reload` / 切换会话）时同步重命名所在标签（旧 herdr 经 CLI 直接寻址，herdr app 经 herdr-app CLI ls 寻址）；进程内子会话（ctx.mode 非 "tui"）不参与标题与标签管理 |
+| [pi-title](extensions/pi-title.ts) | 普通终端里 Agent 运行时在窗口标题显示旋转动画（有限 bg、待触发 cron、working 子代理也算），结束后恢复原标题，`titleAnimation` 可单独关闭；herdr 环境（两代）不修改窗口标题，`/name` 更名与会话启动（resume / `/reload` / 切换会话）时同步重命名所在标签（旧 herdr 经 CLI 直接寻址，herdr app 经 herdr-app CLI ls 寻址）；进程内子会话（ctx.mode 非 "tui"）不参与标题与标签管理 |
 | [pi-token-stats](extensions/pi-token-stats.ts) | 统计 Token 用量（`/token`），写入 SQLite，按天/模型出图；`/token rate [1h]` 看时间窗内所有模型的速率（每个模型一行，最近用过的在前）；两块报告文案统一英文；footer 状态行里插入最近一次响应的首字时间与输出速率（`R1.5M 0.9s 42t/s CH97.1%`） |
 | [pi-context](extensions/pi-context.ts) | `/context` 触发一次空转请求，导出这次请求的系统提示词与工具声明（含 codemode 动态描述），两者同源 |
 | [pi-cron](extensions/pi-cron.ts) | 进程级 cron job：`cron` 工具（create / list / delete）按 cron 表达式反复把一段 prompt 交给 agent；人工入口是 `/cron [间隔] [once] <prompt>`（省略间隔按 `15m`）、`/cron list`、`/cron delete [id]` |
@@ -165,9 +165,11 @@ node --test 'tests/pi-context.test.ts'
 
 ### 标题与 herdr 标签
 
+普通终端里 Agent 运行时窗口标题播放旋转动画，结束后恢复原标题；`extensionSetting.pi-title.titleAnimation` 设为 `false` 可单独关闭（默认 `true`），关闭后扩展不再注册动画事件、不动窗口标题。两代 herdr 环境下都不修改窗口标题，无论该开关取值。
+
 进程内子会话会在同一进程里重新加载扩展，并触发各自的 `agent_start` / `session_info_changed` 事件（`ctx.mode` 不是 `"tui"`）。pi-title 只认 `ctx.mode === "tui"` 的主会话：子会话不参与标题动画，子会话的更名也不会改写 herdr 标签。
 
-两代 herdr 环境下都不修改窗口标题；`/name` 更名会话时同步重命名 pi 所在标签，两代都支持，寻址方式不同：
+`/name` 更名会话时同步重命名 pi 所在标签，两代都支持，寻址方式不同：
 
 - **旧 herdr**（`HERDR_ENV=1`）：`HERDR_TAB_ID` 直接给出标签 id，经 `herdr` CLI（或注入的 `HERDR_BIN_PATH`）`tab rename` 更名。
 - **herdr app**（`HC_TERMINAL_ID`）：标签 id 不在 env 里，先 `herdr-app ls` 找到装着本终端的 tab，再 `herdr-app do tab.rename` 改名（空名恢复按序号命名）。窗口未开、终端不在窗口里等失败静默放弃，详见 ADR-0005。
@@ -206,7 +208,7 @@ node --test 'tests/pi-context.test.ts'
 }
 ```
 
-`autoName` 只控制自动命名，`/name` 的同步更名总是生效。决策过程见 [ADR-0012](docs/adr/0012-herdr-tab-auto-name-via-llm.md)。
+`autoName` 只控制自动命名，`/name` 的同步更名总是生效；`titleAnimation` 只控制普通终端的标题动画，不影响 herdr 下的标签更名与自动命名。决策过程见 [ADR-0012](docs/adr/0012-herdr-tab-auto-name-via-llm.md)。
 
 回归测试：
 
@@ -440,6 +442,32 @@ settle 之后如果还有有限 bg 任务、待触发的 cron 或正在工作的
 }
 ```
 
+## Pi Roam 插件
+
+`plugins/` 是一个 Pi Roam 多插件仓库（`plugins/package.json` 的 `chord.plugins` 列出插件），每个插件子目录有自己的 `plugin.json`、`package.json`、`README.md` 与测试，命名空间统一为 `vksir.*`；插件可共享 `plugins/prompt/`（模型可见文案，按插件一文件）与 `plugins/lib/`（共用纯函数），依赖与 pi 扩展一起装在仓库根 `node_modules`。各插件的页面 UI 文案均有英文与简体中文（`zh-Hans`）两套，由 Pi Roam 当前语言（用户设置或环境语言）通过 `useMessages` 自动切换；模型可见文案仍只有英文。
+
+| 插件目录 | 插件名 | 描述 |
+|----------|--------|------|
+| [plugins/pi-token-stats](plugins/pi-token-stats) | `vksir.token-stats` | Token 用量统计：与 pi agent 的 `pi-token-stats` 扩展共用同一个 SQLite 库 `~/.pi/agent/pi-token-stats/token-stats.db`（同一 schema、WAL 并发写、旧 `token-stats.json` 静默迁移），session worker 用 Durable `afterResponse` 钩子记录每次响应的 usage/耗时（不采集首字时间）；只提供一个 Token stats 页面应用（`/token`、`/token rate` 的人工查看入口：7 天/30 天/全部用量图与模型汇总、1h/3h/7d/all 速率表），与原扩展一样不提供 agent 工具或命令 |
+| [plugins/pi-skill](plugins/pi-skill) | `vksir.skill` | VK Skill（原 `pi-skill-visibility` 的 Pi Roam 版，后续 skill 能力都扩在这里）：用 Durable `wrapSection("skills")` 包装 `pi.prompt` 的 skills 名录，把 `hidden` 里精确名称（大小写不敏感，不改 SKILL.md，`@` 提及仍可手工调用）的 skill 从系统提示词隐藏；配置 kind `vksir.skill.settings`（v3，只剩 `hidden` + `switchSkill`），Settings 面板列出会话工作位置发现的全部 skill，每个一个开关，支持搜索与排序（默认按启用/未启用/仅提及分组，另有名称与修改时间），支持 Override / `pi.json` `kinds["vksir.skill.settings"].value` / `lock` |
+| [plugins/pi-cron](plugins/pi-cron) | `vksir.cron` | 会话级 cron 任务：服务器 store 持久化排期（跨重启），到点通过 `SessionControl.send` 以插件身份把 prompt 投给所属会话的 agent；agent 侧保持原扩展的单个 `cron` 工具（`action` 为 `create` / `list` / `delete` + `cron`/`prompt`/`recurring`/`id`，一个开关），会话区 `+` 菜单的 **任务** 侧栏标签（`SessionParts` side entry，同一面板也在会话 Settings 的 VK Cron 里）与 composer 下方的任务摘要芯片（显示数量/下次触发，点开列出任务并可跳侧栏）代替原 `/cron` 命令（Editor 增删、Viewer 只读；排期留空默认 15m，循环任务创建即执行第一轮）；会话忙碌时到点的循环任务记欠跑（`missed`），空闲后立即补投一次，手动 Stop 清欠跑 |
+| [plugins/pi-notify](plugins/pi-notify) | `vksir.notify` | 任务完成桌面通知：页面在且浏览器通知权限已授予时，页面用 Web Notification 在浏览器所在机器（本机/远程/隧道均可）桌面右下角弹出，并持有 `vksir.notify.browser` 引用让服务器不重复弹；没有可用页面时，服务器进程监听 sessions 摘要（主对话从忙碌变为 `idle`/`failed` 且 `busy === 0` 且有新回答/失败；Stop 与仍在跑的会话不通知）并在 Pi 机器上弹原生通知（Windows PowerShell BurntToast `-Urgent` + 默认提示音，macOS `osascript`，Linux `notify-send`）；配置 kind `vksir.notify.settings` 的 `enabled` 开关控制 |
+| [plugins/pi-title](plugins/pi-title) | `vksir.title` | 会话自动标题：会话 worker 跟随主会话第一条输入，用模型生成 2–6 词短标题，把**仍是内置首条消息原文名**（`nameFromFirstMessage`）的会话名换成它（人起的名字绝不覆盖；每会话一次，失败静默，不改 transcript、不进 token 统计）；模型调用直连 pi-ai（`SessionModels.definition` + `ModelProvider.authorize` + `ModelProviderCode`，不经 harness），配置的标题模型不可用时回落会话模型；配置 kind `vksir.title.settings`（seed 在 Pi，`enabled` 默认开、`model` 默认跟随会话模型），Settings 页开关 + `ModelPicker`（决定见 [ADR-0030](docs/adr/0030-pi-roam-session-title-via-llm.md)） |
+| [plugins/pi-webui](plugins/pi-webui) | `vksir.webui` | Web UI 调整：位置页最近文件夹行右侧 `x` 按钮（移除项记入个人偏好 `vksir.webui.hidden-recent-folders`；用同 fingerprint 的只读镜像读取 `pi.sessions.recent-folders`）；开始页路径胶囊过长省略时悬停显示完整路径（原生 `title`，并同步到外层 `[data-coding-where]`）；左侧 Rail 按会话工作目录分组（一级为路径末段目录名 + Menu 图标 + 折叠与完整路径提示，二级缩进显示原会话，Global 与项目层级都生效；替换 `RailView` 与 Places 树，其余 Search/Pinned/Archive/things 保留）；每条会话行 ⋯ 左侧加归档按钮（与菜单归档同逻辑） |
+| [plugins/pi-windows-fix](plugins/pi-windows-fix) | `vksir.windows-fix` | Windows 兼容修复（原 `pi-windows-fix` 的 Pi Roam 版）：会话 worker 在 Windows（`process.platform === "win32"`）上通过 `HarnessPlugins` 贡献一个常驻 extension，用 Durable `beforeTool` 钩子在调用执行前改写参数——路径工具（Pi Roam 内置的 `read`/`write`/`edit` 以及 `grep`/`find`/`ls`）的 `path` 里 `/tmp...` 改到系统临时目录（`os.tmpdir()`），`bash` 的 `command` 里 `>nul`（大小写不敏感、`>` 后可有空格）改成 `>/dev/null`；模型调用与 code mode 嵌套调用都生效，非 Windows 不贡献 extension；仅覆盖 worker 所在机器（This device），远程 Windows 机器因 `HookApi` 拿不到执行环境平台暂不生效；无独立配置，总开关用 Plugins 页/`pi.json` |
+
+Pi Roam 插件环境（仅插件区用）：
+
+```bash
+npm install --ignore-scripts          # 仓库根一次安装：pi 扩展与插件（pi-roam 1.12、biome 等）共用根 node_modules
+cd plugins/pi-token-stats && npm run check && npm test && npm run test:page
+```
+
+- 需要 Node ≥ 26.15.1（Pi Roam 1.12 的引擎要求；本机默认 Node 已为 26.15.1）。
+- 各插件命令：`npm run format`（biome）、`npm run check`（tsc + biome + `pi-roam plugin check`）、`npm test`（纯函数 + kindServer + testServer/testHarness E2E）、`npm run test:page`（真实 server + Chromium 组件测试，`CHROMIUM_BIN` 可指定浏览器）。
+- 依赖合并说明：根 `package.json` 的 devDependencies 同时装 pi 扩展与 Pi Roam 插件所需包；`overrides` 把 `@earendil-works/pi-schema`、`pi-telemetry` 统一到 1.12.0（避免 Chord 与 pi-roam 拿到两份 schema 实例），`pi-ai` 仍按 1.5.2（pi-coding-agent）与 1.12.0（pi-roam / pi-durable）各自嵌套。
+- 插件安装到运行中的 Pi：安装 `plugins/` 这**一个目录**作为插件源（`pi__control__plugins__install({ source: "D:/Code/MyProject/pi-extensions/plugins" })`），它按 `chord.plugins` 加载列出的插件；改了共享 `prompt/` 或 `lib/` 也只需 Apply。
+
 ## 代码结构
 
 `extensions/` 顶层每个 `.ts` 是一个独立扩展；跨扩展的公共实现放在 `extensions/lib/`。该目录没有 `index.ts` 与 `package.json`，pi 的扩展发现不会把它当扩展加载。
@@ -455,15 +483,3 @@ settle 之后如果还有有限 bg 任务、待触发的 cron 或正在工作的
 | `lib/program-status.ts` | OSC 7501 输出适配器：活动状态期间把内核的 `done` / `idle` 压成 `working`，空闲后补写原状态 |
 | `lib/cron/schedule.ts` | cron 表达式解析、下次触发、间隔换算（纯函数） |
 | `lib/cron/presentation.ts` | 排期的人类可读化与触发 prompt 包装 |
-| `lib/bg/jobs.ts` | 后台任务表：上限、淘汰、id 分配（纯函数） |
-| `lib/bg/format.ts` | 后台任务的格式片段（耗时、状态行）、`/bg` 卡片与在跑清单 widget 的数据整形 |
-| `extensions/prompt/` | 全部模型可见文案，按扩展一文件；规则见 `extensions/prompt/README.md` |
-| `lib/balance/providers.ts` | Provider 凭据、请求与响应归一化 |
-| `lib/balance/render.ts` | `/balance` 结果排版 |
-| `lib/json.ts` | Agent 数据目录 JSON 的容错读取与原子写入 |
-| `lib/settings.ts` | settings.json 中的扩展配置读取：`extensionSetting.<扩展名>`、`enabled` 总开关与旧键兼容 |
-| `lib/extension-settings.ts` | 所有扩展的配置清单、值解析与 `/extension-setting` 的全局写入 |
-| `lib/render.ts` | entry 结果块的统一渲染 |
-| `lib/text.ts` | basename、truncate 等文本工具 |
-| `lib/http.ts` | HTTP 错误摘要 |
-| `lib/errors.ts` | 任意异常值的可读消息 |

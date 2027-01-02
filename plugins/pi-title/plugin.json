@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "vksir.title",
+	"version": "0.1.0",
+	"title": "VK Title",
+	"description": "Automatic session titles from an LLM: a new session's first message is summarized into a short name.",
+	"icon": "title"
+}

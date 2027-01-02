@@ -1,0 +1,153 @@
+/* The session composer's Cron summary chip and its job list popover (cron-summary.tsx), modeled on the subagents'
+ * summary bar: an Elanor soft chip in the composer's row under its frame, the list above the chip. Elanor's tokens
+ * only. */
+
+.wrap {
+	display: flex;
+	align-items: center;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.summary {
+	max-inline-size: 100%;
+	/* Match the composer's corners instead of Elanor's soft pill. */
+	border-radius: var(--semantic-dimension-radius-small);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.title {
+	color: var(--semantic-color-text-primary);
+	white-space: nowrap;
+}
+
+.count,
+.next,
+.missed {
+	flex: none;
+	color: var(--semantic-color-text-secondary);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.count {
+	color: var(--semantic-color-text-primary);
+}
+
+.missed {
+	color: var(--semantic-color-text-negative);
+}
+
+.title + .count::before,
+.count + .next::before,
+.next + .missed::before {
+	content: "·" / "";
+	padding-inline: var(--semantic-dimension-space-gap-x-small);
+	color: var(--semantic-color-text-secondary);
+}
+
+.positioner {
+	padding-block-end: var(--semantic-dimension-space-gap-small);
+}
+
+.tray {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	inline-size: min(24rem, var(--available-width, calc(100vw - 2rem)));
+	max-block-size: min(calc(var(--available-height, 60vh) - 8px), 24rem);
+	padding: var(--semantic-dimension-space-padding-medium);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-surface);
+	overflow: hidden;
+}
+
+.trayTitle {
+	margin: 0;
+	font: var(--semantic-typography-ui-label);
+	letter-spacing: var(--semantic-typography-ui-label-letter-spacing);
+}
+
+.rows {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-block-size: 0;
+	overflow: auto;
+}
+
+.row {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-inline-size: 0;
+	padding-block-end: var(--semantic-dimension-space-gap-small);
+	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+.row:last-child {
+	padding-block-end: 0;
+	border-block-end: 0;
+}
+
+.rowHead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.rowSchedule {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.rowCron {
+	color: var(--semantic-color-text-secondary);
+	font-family: var(--semantic-typography-ui-tertiary-font-family);
+	font-size: var(--semantic-typography-ui-tertiary-font-size);
+}
+
+.rowBadge {
+	color: var(--semantic-color-text-negative);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.rowPrompt {
+	display: -webkit-box;
+	overflow: hidden;
+	margin: 0;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.rowMeta {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
+}
+
+.foot {
+	display: flex;
+	justify-content: flex-end;
+}
+
+/* The composer's `below` slot is a sibling after the composer panel in the transcript dock's flex column; while it
+ * holds the Cron summary chip, lift that row above the composer panel (`order: -1`), left-aligned, where the subagents'
+ * summary bar stands above the composer. The row is still the plugin API's `below` slot: the platform offers no
+ * plugin slot in the dock line above the composer. */
+[data-composer-below]:has([data-cron-summary]) {
+	order: -1;
+	justify-content: flex-start;
+	margin-block: 0;
+	/* In a wide view the composer panel hangs out of the dock by this inset; the subagents' bar hangs by the same
+	 * amount, so the chip lines up with the input box's left edge. */
+	margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
+}

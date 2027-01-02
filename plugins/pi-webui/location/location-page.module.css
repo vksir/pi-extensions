@@ -1,0 +1,42 @@
+/* The location page's recent-folder rows (location-page.tsx): the menu item and this plugin's remove button laid over
+ * the row's end. The button is the item's sibling, never inside its button: hovering the row or its container showing
+ * focus reveals it. Elanor's tokens only. */
+
+.recentRow {
+	position: relative;
+	display: flex;
+	min-inline-size: 0;
+}
+
+/* Leave room at the row's end so its title and hint stay clear of the remove button. */
+.recentRow > [data-command-row] {
+	flex: 1 1 auto;
+	inline-size: 100%;
+	padding-inline-end: calc(var(--semantic-dimension-size-medium) + var(--semantic-dimension-space-padding-medium));
+}
+
+/* The remove button: over the row's end, vertically centred; hidden (and out of the pointer's way) until the row is
+ * hovered or something in it has focus. A touch screen, which has no hover, keeps it faintly shown. */
+.recentRemove {
+	position: absolute;
+	inset-block-start: 50%;
+	inset-inline-end: var(--semantic-dimension-space-padding-x-small);
+	transform: translateY(-50%);
+	color: var(--semantic-color-icon-secondary);
+	opacity: 0;
+	pointer-events: none;
+}
+
+.recentRow:hover .recentRemove,
+.recentRow:focus-within .recentRemove,
+.recentRemove:focus-visible {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+@media (hover: none) {
+	.recentRemove {
+		opacity: var(--semantic-number-opacity-disabled);
+		pointer-events: auto;
+	}
+}

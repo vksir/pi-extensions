@@ -1,0 +1,34 @@
+/* The token rate in the composer footer (rate-footer.tsx): quiet tertiary text with tabular figures.
+ *
+ * The plugin's footer part is a sibling of the built-in footer view (which wraps the model picker and the figures),
+ * not a child of it. Left as a third flex item at the row's end (`order: 1`), flex wrapping could drop it alone onto
+ * a new line at the row's start once the picker and the figures did not fit beside it, and in Elanor's narrow
+ * composer (<= 40rem, column-gap 0) it sat flush against the figures. Here:
+ * - the pickers group is ordered first (`order: -1`; it is the direct child holding the provider picker), so the
+ *   visual order is model picker, rate, then the figures group pushed to the end; if the figures do not fit they wrap
+ *   as a group, never leaving the rate alone;
+ * - at Elanor's narrow composer breakpoint (<= 40rem, where the built-in hides the cache-hit figure) the rate is
+ *   hidden, leaving the single-line footer to the picker and figures as designed (unnamed container query: CSS
+ *   modules rename the `composer` name). Elanor's tokens only. */
+
+.rate {
+	flex: none;
+	order: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	letter-spacing: var(--semantic-typography-ui-tertiary-letter-spacing);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+[data-composer-footer]:has([data-token-stats-rate]) > div:has([data-providers-picker]) {
+	order: -1;
+}
+
+/* Unnamed: CSS modules rename a named container (`composer`) in this file, so an unnamed query is what reaches
+ * Elanor's composer panel, as the built-in model picker and figures do. */
+@container (inline-size <= 40rem) {
+	.rate {
+		display: none;
+	}
+}

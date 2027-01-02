@@ -160,6 +160,12 @@ export const EXTENSION_SETTING_SPECS: readonly ExtensionSettingSpec[] = [
 		key: "pi-title",
 		fields: [
 			{
+				key: "titleAnimation",
+				kind: "boolean",
+				label: "Title animation",
+				defaultValue: true,
+			},
+			{
 				key: "autoName",
 				kind: "boolean",
 				label: "Auto tab name",

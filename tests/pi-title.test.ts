@@ -454,6 +454,37 @@ test("普通终端：子 agent 会话不参与标题动画", async () => {
 	}
 });
 
+test("普通终端：titleAnimation=false 时不注册动画，也不改窗口标题", async () => {
+	const s = await setup({ settings: { extensionSetting: { "pi-title": { titleAnimation: false } } } });
+	try {
+		s.fire("session_start", { type: "session_start", reason: "startup" });
+		s.fire("agent_start", { type: "agent_start" });
+		s.events.emit(ACTIVITY_CHANNELS.bg, { running: 1, services: 0 });
+		s.events.emit(ACTIVITY_CHANNELS.cron, { pending: 1, scheduled: 1 });
+		s.events.emit(ACTIVITY_CHANNELS.children, { working: 1, live: 1 });
+		s.fire("agent_settled", { type: "agent_settled" });
+		assert.deepEqual(s.titles, []);
+	} finally {
+		shutdown(s);
+	}
+});
+
+test("herdr：titleAnimation=false 不影响标签更名与自动命名", async () => {
+	const s = await setup({
+		variant: "app",
+		settings: { extensionSetting: { "pi-title": { titleAnimation: false, autoName: true } } },
+	});
+	try {
+		startFresh(s, "把认证模块重构一下");
+		assert.deepEqual(await s.execCalls(), [
+			{ command: "herdr-app", args: ["ls"] },
+			{ command: "herdr-app", args: ["do", "tab.rename", "--id", "tb-1", "--name", "Refactor auth module"] },
+		]);
+	} finally {
+		shutdown(s);
+	}
+});
+
 // ─── 自动标签名（仅 herdr app） ───
 
 test("自动命名：新会话首条消息交给模型起名并写进 tab", async () => {

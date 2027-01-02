@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "vksir.windows-fix",
+	"version": "0.1.0",
+	"title": "VK Windows Fix",
+	"description": "Windows fixes for the agents' coding tools: /tmp/... paths go to the system temp folder and bash's >nul becomes >/dev/null.",
+	"icon": "build"
+}
