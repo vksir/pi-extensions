@@ -4,8 +4,6 @@
  * 不读进程状态，也不依赖 TUI；命令（中文）与工具返回文本（英文）共用这里的排期描述。
  */
 
-import { piCronPrompt } from "../../prompt/pi-cron.ts";
-
 // ─── 人类可读排期（英文，工具返回文本用） ───
 
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -166,7 +164,7 @@ export function formatWhen(at: number, now: number): string {
 	return `${stamp}（${relativeZh(at - now)}后）`;
 }
 
-// ─── 触发消息的包装（XML，参考 pi-herdr-agent 的 agent_message 信封） ───
+// ─── 触发消息的包装 ───
 
 /** framePrompt 只关心 job 的这几个字段；pi-cron 的 CronJob 结构性满足。 */
 export interface CronPromptJob {
@@ -177,55 +175,27 @@ export interface CronPromptJob {
 	fireCount: number;
 }
 
-/** 属性值清理：引号/尖括号/换行会破坏 XML 属性。 */
-function attr(value: string): string {
-	return value.replace(/["<>\r\n]/g, "");
-}
-
-/** 每行非空正文缩进 4 格；空行保持空行。 */
-function indentBody(body: string): string[] {
-	return body.split("\n").map((line) => (line ? `    ${line}` : ""));
-}
-
 /**
- * 触发时交给模型的 XML 包装：
- *   <cron_job id="..." cron="..." fire="N">
- *     <content>prompt 原文（4 格缩进）</content>
- *     <note>来源说明 + 循环任务取消条件 / 一次性提示</note>
- *   </cron_job>
- * 结构对齐 pi-herdr-agent 的 `<agent_message from name type>`（根元素 + content + note）。
- * prompt 本体逐字不变；TUI 渲染时由 unframePrompt 剥掉包装，只显示 prompt 原貌。
+ * 触发时交给模型的最小包装：只补两件模型不可能自己知道的事——这条消息从哪来、
+ * 以及这个 job 的 id（供它自行取消）。逐字措辞都是调过的，改动前先看测试断言：
+ *   - 用第三人称陈述来源，不用否定句去否认消息自身的 role（那会与 role=user 矛盾）；
+ *   - 取消条件锚到「prompt 里写明的完成条件」，而不是模型自评的 purpose——后者是早删的根因；
+ *   - 没有「Run the prompt below」（D43 曾加过，D49 用户拍定删除）；
+ *   - 一次性不提「已被移除」——那会暗示无事可做，与要执行的任务直接冲突；
+ *   - 头行不标 recurring/one-shot；不写「怎么调工具」；不提 catch-up；不写过期策略。
+ * prompt 本体逐字不变，只在前面加一行；渲染时由 unframePrompt 剥掉。
  */
 export function framePrompt(job: CronPromptJob): string {
+	const head = `[cron-job ${job.id} · ${job.cron} · fire ${job.fireCount}]`;
 	const note = job.recurring
-		? piCronPrompt.messages.triggerNoteRecurring
-		: piCronPrompt.messages.triggerNoteOnce;
-	const lines = [
-		`<cron_job id="${attr(job.id)}" cron="${attr(job.cron)}" fire="${job.fireCount}">`,
-		"  <content>",
-		...indentBody(job.prompt),
-		"  </content>",
-		"  <note>",
-		`    ${note}`,
-		"  </note>",
-		"</cron_job>",
-	];
-	return lines.join("\n");
+		? "Delivered by a scheduled cron job. Cancel this job only when the prompt's stated completion condition is met."
+		: "Delivered by a scheduled cron job. Run the prompt below.";
+	return `${head} ${note}\n\n${job.prompt}`;
 }
 
-/** 渲染时剥掉上面的 XML 包装（与 pi 处理 <skill> 块的做法一致），TUI 只显示 prompt 原貌。 */
+/** 渲染时剥掉上面的包装（与 pi 处理 <skill> 块的做法一致），TUI 只显示 prompt 原貌 */
 export function unframePrompt(text: string): string {
-	if (!text.trimStart().startsWith("<cron_job")) return text;
-	const open = text.indexOf("<content>");
-	const close = text.indexOf("</content>", open + "<content>".length);
-	if (open < 0 || close < 0) return text;
-	const inner = text
-		.slice(open + "<content>".length, close)
-		.replace(/^\r?\n/, "")
-		.replace(/\r?\n[ \t]*$/, "");
-	const body = inner
-		.split("\n")
-		.map((line) => line.replace(/^ {4}/, ""))
-		.join("\n");
-	return body.trim() ? body : "";
+	if (!text.startsWith("[cron-job ")) return text;
+	const sep = text.indexOf("\n\n");
+	return sep < 0 ? text : text.slice(sep + 2);
 }
