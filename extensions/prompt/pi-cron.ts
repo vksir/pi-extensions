@@ -31,6 +31,16 @@ export const piCronPrompt = {
 		},
 	},
 
+	// ─── 每次投递·触发消息正文（不属于工具） ───
+
+	messages: {
+		/** 每次投递。循环 cron 触发消息的 note：提醒满足完成条件后自行取消。 */
+		triggerNoteRecurring:
+			"Delivered by a scheduled cron job. Cancel this job only when the prompt's stated completion condition is met.",
+		/** 每次投递。一次性 cron 触发消息的 note。 */
+		triggerNoteOnce: "Delivered by a scheduled cron job. Run the prompt below.",
+	},
+
 	// ─── 每次调用·工具返回 ───
 
 	results: {

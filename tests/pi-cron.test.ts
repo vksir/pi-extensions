@@ -138,3 +138,40 @@ test("Esc 中止的 settle 丢弃 backlog，不补跑", async () => {
 	await pi.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
 	delete (globalThis as Record<symbol, unknown>)[STORE_KEY];
 });
+
+test("cron 触发消息使用 XML 信封，并可还原 prompt 原文", async () => {
+	const { framePrompt, unframePrompt } = await import("../extensions/lib/cron/presentation.ts");
+	const recurring = framePrompt({
+		id: "abcd1234",
+		cron: "* * * * *",
+		prompt: "sleep 3",
+		recurring: true,
+		fireCount: 2,
+	});
+	assert.equal(
+		recurring,
+		[
+			'<cron_job id="abcd1234" cron="* * * * *" fire="2">',
+			"  <content>",
+			"    sleep 3",
+			"  </content>",
+			"  <note>",
+			"    Delivered by a scheduled cron job. Cancel this job only when the prompt's stated completion condition is met.",
+			"  </note>",
+			"</cron_job>",
+		].join("\n"),
+	);
+	assert.equal(unframePrompt(recurring), "sleep 3");
+
+	const once = framePrompt({
+		id: "beef0001",
+		cron: "*/5 * * * *",
+		prompt: "line one\n\nline three",
+		recurring: false,
+		fireCount: 1,
+	});
+	assert.match(once, /<note>\n {4}Delivered by a scheduled cron job\. Run the prompt below\.\n {2}<\/note>/);
+	assert.match(once, / {4}line one\n\n {4}line three/);
+	assert.equal(unframePrompt(once), "line one\n\nline three");
+	assert.equal(unframePrompt("plain text"), "plain text");
+});
